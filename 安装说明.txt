@@ -1,0 +1,28 @@
+============================================================
+  hyuser 用户中心 v1.1.0 · 加密商业版安装说明（PHP 8.3 专用）
+============================================================
+
+【适用环境】
+- 服务器系统：Linux x86_64（Intel/AMD），宝塔面板或常规 Linux（glibc >= 2.17，CentOS 7+ / Debian / Ubuntu）
+- PHP 版本：必须为 PHP 8.3 NTS（非线程安全，宝塔默认即 NTS），扩展：pdo_mysql、openssl、mbstring、curl、zip
+- 纯共享虚拟主机通常无法加载自定义 PHP 扩展，请勿使用；也可直接用 Docker 镜像（内置 beast 扩展开箱即用）。
+
+【第一步：安装解密扩展 beast】
+解压全部文件到站点根目录后，在 SSH 或宝塔终端执行：
+    cd /www/wwwroot/你的站点目录
+    sudo bash beast-loader/install-beast.sh
+看到「已加载 beast 解密扩展」即成功（未自动重启 PHP 时到宝塔手动重启 PHP 8.3）。
+
+【第二步：配置伪静态并访问 install.php】
+- Nginx 伪静态（宝塔 → 网站设置 → 伪静态）：
+    location ~* ^/(config|src|database|storage|scripts|deploy|tests|beast-loader)(/|$) { return 404; }
+    location ~* \.(sql|lock|log|md|ini)$ { return 404; }
+    location / { try_files $uri $uri/ /index.php$is_args$args; }
+- Apache 自动使用包内 .htaccess。
+浏览器打开 http://你的域名/install.php，按向导填写 MySQL 与初始超管、确认「后台专属入口路径」完成安装。
+安装成功页会展示随机加密后台完整登录地址，请立即收藏！
+
+【在线升级（后台一键升级）】
+1. 使用超管账号登录专属加密后台，左侧菜单进入「平台治理 → 系统更新」。
+2. 点击「检查更新」→「一键在线升级」，即可自动从 GitHub 仓库（Tao9208/hyuser）拉取与当前 PHP 版本匹配的官方签名加密升级包完成升级。
+3. 也支持在「系统更新」页直接上传发行方提供的 hyuser-vX.Y.Z-enc-phpXX-update.zip 升级包（强制 RSA 签名与 PHP 8.3 版本匹配）。
