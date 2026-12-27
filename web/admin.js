@@ -1,0 +1,1041 @@
+// UserCenter 后台管理控制台前端（仅使用后台管理员令牌 uc_admin_token，与前台 uc_token 完全隔离）
+let ADMIN_BASE = (window.__UC_BOOTSTRAP__ && window.__UC_BOOTSTRAP__.adminBase) || '/admin';
+const adminState = {
+  token: localStorage.getItem('uc_admin_token') || '',
+  admin: null,
+  dash: null,
+  entryCfg: null,
+  levels: [],
+  summary: null,
+  apps: [],
+  admins: [],
+  users: [],
+  messages: [],
+  events: [],
+  audits: [],
+  reports: [],
+  releases: [],
+  selectedAppId: '',
+  matrix: null,
+  appUsers: [],
+  createdApp: null,
+  rotatedResult: null,
+  bindResult: null,
+  reportResult: null,
+  userEntResult: null,
+  eventTab: 'events',
+  currentView: 'dashboard',
+  paymentConfig: null,
+  paymentOrders: [],
+  payOrderFilter: { status: '', channel: '' },
+  licenseProducts: [],
+  editingProductCode: '',
+  showProductForm: false
+};
+
+const ADMIN_VIEWS = ['dashboard', 'overview', 'apps', 'appMember', 'report', 'users', 'admins', 'outbox', 'events', 'paymentSettings', 'paymentOrders', 'licenseProducts', 'settings', 'updater'];
+
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function fmtTime(s) { return s ? String(s).replace('T', ' ').replace(/\.\d+Z$/, ' UTC').slice(0, 19) : '-'; }
+function levelLabel(code) {
+  const l = adminState.levels.find(x => x.code === code);
+  return l ? l.name : code;
+}
+function levelBadge(code) {
+  const cls = code === 'LIFETIME' ? 'badge-warn' : code === 'YEARLY' ? 'badge-info' : code === 'MONTHLY' ? 'badge-ok' : 'badge-neutral';
+  return `<span class="badge ${cls}">${esc(code)}</span>`;
+}
+function statusBadge(status) {
+  const map = { DELIVERED: 'badge-ok', ACTIVE: 'badge-ok', APPROVED: 'badge-ok', ACCEPTED: 'badge-ok', PAID: 'badge-ok', CLOSED: 'badge-neutral', BLOCKED: 'badge-warn', PENDING: 'badge-warn', PARTIAL_ACCEPTED: 'badge-warn', REVIEW: 'badge-info', DRAFT: 'badge-info', REJECTED: 'badge-danger', FAILED: 'badge-danger' };
+  return `<span class="badge ${map[status] || 'badge-info'}">${esc(status)}</span>`;
+}
+
+function toast(msg, isError = false) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'toast' + (isError ? ' error' : '');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => el.classList.add('hidden'), 7000);
+}
+
+async function adminApi(method, path, body) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (adminState.token) headers['Authorization'] = 'Bearer ' + adminState.token;
+  const url = path.startsWith('/api/admin/') ? (ADMIN_BASE + path) : path;
+  const res = await fetch(url, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error?.message || `HTTP ${res.status}`);
+    err.code = data.error?.code;
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+async function hmacHex(secret, text) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const buf = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+async function signedAppFetch(clientId, secret, method, pathWithQuery, body) {
+  const pathOnly = pathWithQuery.split('?')[0];
+  const timestamp = String(Date.now());
+  const nonce = crypto.randomUUID();
+  const bodyText = body !== undefined ? JSON.stringify(body) : '';
+  const canonical = [method.toUpperCase(), pathOnly, timestamp, nonce, await sha256Hex(bodyText)].join('\n');
+  const signature = await hmacHex(secret, canonical);
+  const res = await fetch(pathWithQuery, {
+    method, body: body !== undefined ? bodyText : undefined,
+    headers: { 'Content-Type': 'application/json', 'X-Client-Id': clientId, 'X-Timestamp': timestamp, 'X-Nonce': nonce, 'X-Signature': signature }
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error?.message || `HTTP ${res.status}`);
+  return data;
+}
+
+async function copyAdminText(text) {
+  try { await navigator.clipboard.writeText(text); toast('已复制：' + text); }
+  catch { toast('请手动复制：' + text); }
+}
+
+async function adminLogout() {
+  try { await adminApi('POST', '/api/admin/auth/logout', {}); } catch {}
+  adminState.token = ''; adminState.admin = null;
+  localStorage.removeItem('uc_admin_token');
+  location.href = ADMIN_BASE + '/login';
+}
+
+function renderAdminHeader() {
+  const a = adminState.admin;
+  if (!a) return;
+  document.getElementById('admin-user-area').innerHTML = `
+    <div class="user-chip" style="cursor:default">
+      <span class="avatar" style="background:linear-gradient(135deg,#4f46e5,#7c3aed)">${esc(a.display_name.slice(0, 1))}</span>
+      <div>
+        <div class="user-chip-name">${esc(a.display_name)}</div>
+        <div style="font-size:10px;color:#64748b" class="mono">${esc(a.admin_id)} · ${esc(a.role)}</div>
+      </div>
+    </div>`;
+  document.getElementById('sidebar-admin-info').innerHTML = `后台管理 ID：<b class="mono" style="color:#fff">${esc(a.admin_id)}</b><br/>角色：<span class="role-pill role-${esc(a.role)}" style="margin-left:4px">${esc(a.role)}</span>`;
+  const isSuper = a.role === 'SUPER_ADMIN';
+  document.querySelectorAll('[data-super-only]').forEach(el => { el.style.display = isSuper ? '' : 'none'; });
+  document.querySelectorAll('[data-super-group]').forEach(el => { el.style.display = isSuper ? '' : 'none'; });
+}
+
+function switchAdminView(name, updateUrl = true) {
+  if (!ADMIN_VIEWS.includes(name)) name = 'dashboard';
+  adminState.currentView = name;
+  document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
+  if (updateUrl) history.replaceState({}, '', name === 'dashboard' ? ADMIN_BASE : (ADMIN_BASE + '?view=' + encodeURIComponent(name)));
+  renderAdminView(name);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function renderAdminView(name) {
+  ({
+    dashboard: renderDashboard, overview: renderOverview, apps: renderApps, appMember: renderAppMember, report: renderReport,
+    users: renderUsers, admins: renderAdmins, outbox: renderOutbox, events: renderEvents,
+    paymentSettings: renderAdminPaymentSettings, paymentOrders: renderAdminPaymentOrders, licenseProducts: renderAdminLicenseProducts,
+    settings: renderEntrySettings, updater: renderUpdaterView
+  }[name] || renderDashboard)();
+}
+
+async function loadSelectedAppDetails() {
+  adminState.matrix = null; adminState.appUsers = [];
+  if (!adminState.selectedAppId) return;
+  try {
+    const [matrix, users] = await Promise.all([
+      adminApi('GET', `/api/admin/apps/${adminState.selectedAppId}/entitlement-matrix`),
+      adminApi('GET', `/api/admin/apps/${adminState.selectedAppId}/users`)
+    ]);
+    adminState.matrix = matrix;
+    adminState.appUsers = users;
+  } catch (e) { toast(e.message, true); }
+}
+
+async function refreshAdminAll() {
+  try {
+    const results = await Promise.all([
+      adminApi('GET', '/api/v1/summary'),
+      adminApi('GET', '/api/v1/membership-levels'),
+      adminApi('GET', '/api/admin/apps'),
+      adminApi('GET', '/api/admin/admins'),
+      adminApi('GET', '/api/admin/users'),
+      adminApi('GET', '/api/v1/messages'),
+      adminApi('GET', '/api/v1/events'),
+      adminApi('GET', '/api/v1/audit-logs'),
+      adminApi('GET', '/open/entitlement-reports'),
+      adminApi('GET', '/open/entitlement-releases')
+    ]);
+    adminState.dash = await adminApi('GET', '/api/admin/dashboard').catch(() => null);
+    [adminState.summary, adminState.levels, adminState.apps, adminState.admins, adminState.users,
+      adminState.messages, adminState.events, adminState.audits, adminState.reports, adminState.releases] = results;
+
+    if (!adminState.selectedAppId || !adminState.apps.some(a => a.app_id === adminState.selectedAppId)) {
+      adminState.selectedAppId = adminState.apps[0]?.app_id || '';
+    }
+    await loadSelectedAppDetails();
+    renderAdminHeader();
+    if (adminState.admin?.role === 'SUPER_ADMIN' || ['paymentSettings', 'paymentOrders', 'licenseProducts'].includes(adminState.currentView)) {
+      await loadPaymentAdminData();
+    }
+    renderAdminView(adminState.currentView);
+  } catch (e) {
+    if (e.status === 401) {
+      localStorage.removeItem('uc_admin_token');
+      location.href = ADMIN_BASE + '/login?return_to=' + encodeURIComponent(ADMIN_BASE);
+      return;
+    }
+    toast('刷新失败：' + e.message, true);
+  }
+}
+
+// ================= 后台总览 =================
+function renderOverview() {
+  const el = document.getElementById('view-overview');
+  const s = adminState.summary || {};
+  el.innerHTML = `
+    <div class="hero-banner admin-hero">
+      <div class="hero-meta">后台管理控制台 · realm=ADMIN · 会话校验与服务端吊销</div>
+      <h1>应用、会员与权限治理后台</h1>
+      <p>管理员创建应用时自动生成唯一 11 位数字应用 ID 并绑定后台管理 ID。应用 ID 不绑定会员等级：新用户注册、加入应用或 SSO 首次登录时自动纳入该应用会员体系，初始身份固定为免费用户（FREE）；付费会员身份按 (用户, 应用) 严格隔离。前台普通用户无法访问本后台的任何管理接口。</p>
+      <div class="form-inline">
+        <button class="btn btn-hero-light" onclick="switchAdminView('apps')">创建 / 管理应用</button>
+        <button class="btn btn-hero-outline" onclick="switchAdminView('appMember')">配置应用会员与权益</button>
+      </div>
+    </div>
+    <div class="grid grid-4" style="margin-bottom:20px">
+      <div class="kpi-card"><div class="kpi-icon kpi-blue">▣</div><div><div class="kpi-num">${s.apps ?? 0}</div><div class="kpi-label">我可管理的应用</div></div></div>
+      <div class="kpi-card"><div class="kpi-icon kpi-teal">◉</div><div><div class="kpi-num">${s.users ?? 0}</div><div class="kpi-label">前台普通用户总数</div></div></div>
+      <div class="kpi-card"><div class="kpi-icon kpi-purple">⇄</div><div><div class="kpi-num">${s.app_registrations ?? 0}</div><div class="kpi-label">应用注册自动分配记录</div></div></div>
+      <div class="kpi-card"><div class="kpi-icon kpi-amber">◎</div><div><div class="kpi-num">${s.pending_releases ?? 0}</div><div class="kpi-label">待审批权益发布申请</div></div></div>
+    </div>
+    <div class="grid grid-2">
+      <div class="card">
+        <div class="card-header"><h2>权限隔离与绑定规则</h2><span class="badge badge-ok">已启用</span></div>
+        <div class="step-row"><span class="step-no">1</span><div class="step-body"><strong>双账号库与双登录入口</strong><span class="sub">普通用户存于 users，管理员存于 admins（后台管理 ID 形如 adm_...），密码与令牌互不通用</span></div></div>
+        <div class="step-row"><span class="step-no">2</span><div class="step-body"><strong>11 位应用 ID + 绑定后台管理 ID</strong><span class="sub">创建应用生成 11 位数字 app_id，写入 owner_admin_id；普通管理员只能看到和管理绑定给自己的应用</span></div></div>
+        <div class="step-row"><span class="step-no">3</span><div class="step-body"><strong>注册即分配应用会员与权益</strong><span class="sub">新用户注册该应用时自动创建该应用专属订阅（初始固定免费 FREE）并计算该应用权益，不影响其他应用</span></div></div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>最新领域事件</h2><button class="btn btn-sm btn-ghost" onclick="switchAdminView('events')">全部事件</button></div>
+        <div class="table-wrap"><table><thead><tr><th>事件</th><th>应用</th><th>时间</th></tr></thead><tbody>
+          ${adminState.events.slice(0, 6).map(e => `<tr><td><code>${esc(e.event_type)}</code></td><td class="mono">${esc(e.app_id || '-')}</td><td class="mono">${fmtTime(e.occurred_at).slice(5, 16)}</td></tr>`).join('') || '<tr><td colspan="3">暂无事件</td></tr>'}
+        </tbody></table></div>
+      </div>
+    </div>`;
+}
+
+// ================= 应用管理 =================
+function renderApps() {
+  const el = document.getElementById('view-apps');
+  const isSuper = adminState.admin?.role === 'SUPER_ADMIN';
+  el.innerHTML = `
+    <div class="page-head"><div><h1>应用管理（11 位应用 ID 与后台管理 ID 绑定）</h1><p class="sub">仅后台管理员可创建应用；系统为每个应用生成唯一 11 位数字标识，并绑定负责管理的后台管理员（owner_admin_id）</p></div></div>
+
+    ${adminState.createdApp ? `<div class="result-ok">
+      <div class="card-header"><h2 style="color:#166534">✓ 应用创建成功（已初始化默认权益模板）</h2><button class="btn btn-sm btn-ghost" onclick="adminState.createdApp=null;renderApps()">关闭</button></div>
+      <div class="grid grid-2" style="margin-bottom:10px">
+        <div>11 位应用 ID：<span class="app-id-badge">${esc(adminState.createdApp.app_id)}</span></div>
+        <div>绑定后台管理 ID：<span class="admin-tag">${esc(adminState.createdApp.owner_admin_id)}</span></div>
+        <div>DEV client_id：<code>${esc(adminState.createdApp.dev_client_id)}</code></div>
+        <div>DEV client_secret：<code>${esc(adminState.createdApp.dev_client_secret)}</code></div>
+      </div>
+      <div class="hint">${esc(adminState.createdApp.warning)}</div>
+      <div style="margin-top:10px" class="form-inline">
+        <button class="btn btn-sm" onclick="submitAppReview('${esc(adminState.createdApp.app_id)}')">提交接入审核</button>
+        <button class="btn btn-sm btn-outline" onclick="openAppMember('${esc(adminState.createdApp.app_id)}')">查看该应用会员与权益矩阵</button>
+      </div>
+    </div>` : ''}
+    ${adminState.rotatedResult ? `<div class="result-info">
+      <div class="card-header"><h2>密钥轮换完成（旧 client_id 已立即吊销）</h2><button class="btn btn-sm btn-ghost" onclick="adminState.rotatedResult=null;renderApps()">关闭</button></div>
+      <pre>${esc(JSON.stringify(adminState.rotatedResult, null, 2))}</pre>
+    </div>` : ''}
+
+    <div class="card">
+      <div class="card-header"><h2>创建新应用</h2><span class="badge badge-info">仅管理员可创建 · 自动生成 11 位 ID</span></div>
+      <div class="grid grid-3">
+        <div class="form-row"><label>应用名称 *</label><input id="new-app-name" placeholder="例如：智能设计协作平台" /></div>
+        <div class="form-row"><label>应用分类</label><input id="new-app-category" value="BUSINESS" /></div>
+        <div class="form-row"><label>新用户初始会员身份（应用不绑定等级）</label>
+          <input value="免费用户（FREE）· 付费会员在该应用内单独开通" disabled style="background:#f8fafc;color:#475569;cursor:default" />
+        </div>
+      </div>
+      <div class="grid grid-2">
+        <div class="form-row"><label>绑定后台管理 ID（owner_admin_id）${!isSuper ? '· 普通管理员固定绑定自己' : '· 超管可指定其他管理员'}</label>
+          <select id="new-app-owner-admin" ${!isSuper ? 'disabled' : ''}>
+            ${adminState.admins.map(a => `<option value="${esc(a.admin_id)}" ${a.admin_id === adminState.admin.admin_id ? 'selected' : ''}>${esc(a.display_name)} · ${esc(a.admin_id)}（${esc(a.login_name)} / ${esc(a.role)}）</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-row"><label>OIDC 回调白名单（英文逗号分隔多个精确 URL）</label><input id="new-app-uris" value="http://127.0.0.1:3000/demo-app" /></div>
+      </div>
+      <div class="form-row"><label>申请的授权 Scopes（空格分隔）</label><input id="new-app-scopes" value="openid profile entitlements:read messages:send entitlement:report:dev" /></div>
+      <button class="btn" onclick="createAdminApp()">创建应用（生成 11 位 ID 并绑定管理员）</button>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h2>我可管理的应用列表（${adminState.apps.length}）</h2><span class="hint">超级管理员见全部；普通后台管理员仅见 owner_admin_id 为自己的应用</span></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>应用与 11 位应用 ID</th><th>绑定后台管理 ID</th><th>新用户初始身份 / 人数</th><th>状态与凭证</th><th>管理操作</th></tr></thead>
+        <tbody>${adminState.apps.map(a => {
+          const devCred = (a.credentials || []).find(c => c.env === 'DEV');
+          return `<tr>
+            <td><strong style="font-size:14px">${esc(a.name)}</strong><br/>
+              <span class="app-id-badge" style="margin-top:6px;font-size:14px">${esc(a.app_id)}</span>
+              <button class="copy-btn" title="复制应用ID" onclick="copyAdminText('${esc(a.app_id)}')">复制</button>
+            </td>
+            <td><span class="admin-tag">${esc(a.owner_admin_id)}</span><br/>
+              <span class="hint">${esc(a.owner_admin ? `${a.owner_admin.display_name}（${a.owner_admin.login_name}）` : '-')}</span>
+              ${isSuper ? `<div class="form-inline" style="gap:4px;margin-top:6px"><select id="rebind-${esc(a.app_id)}" style="width:130px;padding:4px;font-size:11px">${adminState.admins.map(x => `<option value="${esc(x.admin_id)}" ${x.admin_id === a.owner_admin_id ? 'selected' : ''}>${esc(x.login_name)} (${esc(x.admin_id.slice(-4))})</option>`).join('')}</select><button class="btn btn-sm btn-ghost" onclick="rebindAppAdmin('${esc(a.app_id)}')">改绑</button></div>` : ''}
+            </td>
+            <td>${levelBadge('FREE')}<br/><span class="hint">免费用户 · ${a.registered_user_count} 人已注册</span></td>
+            <td>${statusBadge(a.status)}<br/><code style="font-size:11px">${esc(devCred?.client_id || '-')}</code><br/><span class="hint mono" style="font-size:10px">${esc(devCred?.dev_secret_plain || '(无明文)')}</span></td>
+            <td><div class="form-inline" style="gap:6px">
+              <button class="btn btn-sm btn-outline" onclick="openAppMember('${esc(a.app_id)}')">会员与权益</button>
+              ${['DRAFT', 'DEV'].includes(a.status) ? `<button class="btn btn-sm btn-outline" onclick="submitAppReview('${esc(a.app_id)}')">提交审核</button>` : ''}
+              ${a.status === 'REVIEW' ? `<button class="btn btn-sm" onclick="reviewAdminApp('${esc(a.app_id)}',true)">批准</button><button class="btn btn-sm btn-danger" onclick="reviewAdminApp('${esc(a.app_id)}',false)">驳回</button>` : ''}
+              <button class="btn btn-sm btn-ghost" onclick="rotateAdminKey('${esc(a.app_id)}')">轮换 DEV 密钥</button>
+            </div></td></tr>`;
+        }).join('') || '<tr><td colspan="5">暂无您名下绑定的应用</td></tr>'}</tbody>
+      </table></div>
+    </div>`;
+}
+
+async function createAdminApp() {
+  try {
+    const name = document.getElementById('new-app-name').value.trim();
+    if (!name) { toast('请输入应用名称', true); return; }
+    const uris = document.getElementById('new-app-uris').value.split(',').map(s => s.trim()).filter(Boolean);
+    const scopes = document.getElementById('new-app-scopes').value.split(/\s+/).filter(Boolean);
+    const body = {
+      name, category: document.getElementById('new-app-category').value.trim() || 'BUSINESS',
+      redirect_uris: uris, allowed_scopes: scopes,
+      owner_admin_id: document.getElementById('new-app-owner-admin').value || adminState.admin.admin_id
+    };
+    const d = await adminApi('POST', '/api/admin/apps', body);
+    adminState.createdApp = d;
+    adminState.selectedAppId = d.app_id;
+    toast(`应用创建成功！11 位应用 ID：${d.app_id}`);
+    await refreshAdminAll();
+    switchAdminView('apps');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function rebindAppAdmin(appId) {
+  try {
+    const owner = document.getElementById('rebind-' + appId).value;
+    await adminApi('POST', `/api/admin/apps/${appId}/bind-admin`, { owner_admin_id: owner });
+    toast('应用绑定的后台管理 ID 已更新'); await refreshAdminAll();
+  } catch (e) { toast(e.message, true); }
+}
+async function submitAppReview(appId) {
+  try { await adminApi('POST', `/api/admin/apps/${appId}/submit-review`, {}); toast('已提交接入审核'); await refreshAdminAll(); switchAdminView('apps'); }
+  catch (e) { toast(e.message, true); }
+}
+async function reviewAdminApp(appId, approve) {
+  try { await adminApi('POST', `/api/admin/apps/${appId}/review`, { approve }); toast(approve ? '审核通过，应用已激活 ACTIVE' : '已驳回至 DEV'); await refreshAdminAll(); switchAdminView('apps'); }
+  catch (e) { toast(e.message, true); }
+}
+async function rotateAdminKey(appId) {
+  try {
+    const d = await adminApi('POST', `/api/admin/apps/${appId}/credentials/rotate`, { env: 'DEV' });
+    adminState.rotatedResult = { app_id: appId, ...d };
+    await refreshAdminAll(); renderApps();
+  } catch (e) { toast(e.message, true); }
+}
+
+// ================= 应用会员与权益 =================
+function openAppMember(appId) {
+  adminState.selectedAppId = appId;
+  switchAdminView('appMember');
+}
+
+function renderAppMember() {
+  const el = document.getElementById('view-appMember');
+  const app = adminState.apps.find(a => a.app_id === adminState.selectedAppId);
+  const appOptions = adminState.apps.map(a => `<option value="${esc(a.app_id)}" ${a.app_id === adminState.selectedAppId ? 'selected' : ''}>${esc(a.name)} (${esc(a.app_id)})</option>`).join('');
+  el.innerHTML = `
+    <div class="page-head">
+      <div><h1>应用会员与权益配置</h1><p class="sub">统一四档等级字典（免费 / 月度 / 年费 / 终身），应用不绑定等级；在此查看本应用权益矩阵并独立管理本应用下用户的付费与免费身份</p></div>
+      <select onchange="openAppMember(this.value)" style="min-width:260px">${appOptions || '<option value="">暂无应用</option>'}</select>
+    </div>
+    ${!app ? '<div class="card"><p class="hint">请先在「应用管理」中创建应用。</p></div>' : `
+      <div class="card" style="background:linear-gradient(135deg,#eef2ff,#f0fdfa);border-color:#c7d2fe">
+        <div class="card-header"><h2>${esc(app.name)} · 应用会员隔离规则</h2><span class="app-id-badge">${esc(app.app_id)}</span></div>
+        <div class="grid grid-2" style="align-items:center">
+          <div>
+            <p class="sub" style="margin-bottom:10px">绑定后台管理 ID：<span class="admin-tag">${esc(app.owner_admin_id)}</span> · 当前已纳入本应用用户数：<b>${adminState.appUsers.length}</b></p>
+            <p class="sub">纳入触发时机：用户注册携带 <code>app_id</code>、前台「一键注册加入」、SSO 首次登录、应用侧 <code>/users:register</code> 或在本应用内直接开通会员。</p>
+          </div>
+          <div>
+            <p style="margin:0 0 6px;font-weight:600;color:#1e293b">新用户初始身份：<span class="badge badge-neutral">免费用户 FREE</span>（固定，不可配置默认付费等级）</p>
+            <p class="sub" style="margin:0">同一账号在本应用付费即为本应用付费会员；在其他未付费应用始终是免费用户，互不影响、不回退平台通用订阅。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h2>该应用的「等级 × 权益项」矩阵</h2><span class="hint">平台全局绑定 + 该应用专属绑定合并后的结果</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>权益编码 / 名称</th>${(adminState.matrix?.levels || adminState.levels).map(l => `<th>${esc(l.name)}<br/><code>${l.code}</code></th>`).join('')}</tr></thead>
+          <tbody>${(adminState.matrix?.rows || []).map(r => `<tr>
+            <td><code>${esc(r.code)}</code><br/><span class="hint">${esc(r.name)}${r.unit ? '（' + esc(r.unit) + '）' : ''}</span></td>
+            ${adminState.levels.map(l => {
+              const v = r.values[l.code];
+              return `<td class="${v === true ? 'matrix-true' : v === false ? 'matrix-false' : ''}">${typeof v === 'boolean' ? (v ? '✓ 开启' : '— 关闭') : (v === null ? '-' : esc(v) + (r.unit ? ' ' + esc(r.unit) : ''))}</td>`;
+            }).join('')}
+          </tr>`).join('') || '<tr><td colspan="5">暂无权益配置</td></tr>'}</tbody>
+        </table></div>
+      </div>
+
+      ${adminState.userEntResult ? `<div class="result-info">
+        <div class="card-header"><h2>用户最终权益 · ${esc(adminState.userEntResult.user_id)}（等级 ${esc(adminState.userEntResult.level_name)}）</h2><button class="btn btn-sm btn-ghost" onclick="adminState.userEntResult=null;renderAppMember()">关闭</button></div>
+        <pre>${esc(JSON.stringify(adminState.userEntResult.items, null, 2))}</pre>
+      </div>` : ''}
+
+      <div class="card">
+        <div class="card-header"><h2>已注册该应用的用户与会员分配（${adminState.appUsers.length}）</h2><button class="btn btn-sm btn-ghost" onclick="refreshAdminAll()">刷新</button></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>用户</th><th>来源</th><th>首次自动分配</th><th>当前在该应用等级</th><th>有效期</th><th>调整等级（仅作用于本应用）</th><th>权益</th></tr></thead>
+          <tbody>${adminState.appUsers.map(u => `<tr>
+            <td><strong>${esc(u.nickname || '-')}</strong><br/><span class="hint mono">${esc(u.user_id)} · ${esc(u.identifier_masked)}</span></td>
+            <td><span class="badge badge-neutral">${esc(u.source)}</span></td>
+            <td>${levelBadge(u.assigned_level_code)}</td>
+            <td><strong>${esc(u.current_level_name)}</strong></td>
+            <td class="mono">${u.expires_at ? fmtTime(u.expires_at).slice(0, 10) : '长期'}</td>
+            <td><div class="form-inline" style="gap:4px">
+              <select id="assign-${esc(u.user_id)}" style="width:110px;padding:5px;font-size:12px">
+                ${adminState.levels.map(l => `<option value="${l.code}" ${l.code === u.current_level_code ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}
+              </select>
+              <button class="btn btn-sm" onclick="assignUserLevel('${esc(app.app_id)}','${esc(u.user_id)}')">分配/调整</button>
+            </div></td>
+            <td><button class="btn btn-sm btn-ghost" onclick="viewUserEnt('${esc(app.app_id)}','${esc(u.user_id)}')">查看权益</button></td>
+          </tr>`).join('') || '<tr><td colspan="7">暂无用户注册到该应用。新用户注册携带此 app_id 或 SSO 进入应用后会自动出现在这里。</td></tr>'}</tbody>
+        </table></div>
+      </div>`}`;
+}
+
+async function assignUserLevel(appId, userId) {
+  try {
+    const level = document.getElementById('assign-' + userId).value;
+    const d = await adminApi('POST', `/api/admin/apps/${appId}/users/${userId}/assign-level`, { level_code: level });
+    adminState.userEntResult = d.entitlements;
+    toast(`已为该用户在应用 ${appId} 分配等级 ${level}（其他应用不受影响）`);
+    await refreshAdminAll();
+    renderAppMember();
+  } catch (e) { toast(e.message, true); }
+}
+async function viewUserEnt(appId, userId) {
+  try {
+    adminState.userEntResult = await adminApi('GET', `/api/admin/apps/${appId}/users/${userId}/entitlements`);
+    renderAppMember();
+  } catch (e) { toast(e.message, true); }
+}
+
+// ================= 权益上报与发布 =================
+function sampleReportJson() {
+  const suffix = Date.now().toString(36).slice(-6);
+  return JSON.stringify({
+    env: 'DEV', schema_version: '1.0.0', submitted_by: adminState.admin?.admin_id || 'admin',
+    entitlements: [
+      { code: `feature.custom_${suffix}`, name: '自定义扩展功能', type: 'FEATURE_SWITCH', merge_policy: 'OVERRIDE', level_bindings: { FREE: false, MONTHLY: true, YEARLY: true, LIFETIME: true } }
+    ]
+  }, null, 2);
+}
+function renderReport() {
+  const el = document.getElementById('view-report');
+  const app = adminState.apps.find(a => a.app_id === adminState.selectedAppId) || adminState.apps[0];
+  const devCred = app ? (app.credentials || []).find(c => c.env === 'DEV') : null;
+  el.innerHTML = `
+    <div class="page-head"><div><h1>开发阶段权益上报与发布审核</h1><p class="sub">应用签名上报 → 仅写 DRAFT → 沙箱预校验 → 提交发布 → 管理员审批生效</p></div></div>
+    <div class="grid grid-2">
+      <div class="card">
+        <div class="card-header"><h2>DEV 权益配置上报</h2><button class="btn btn-sm btn-ghost" onclick="document.getElementById('admin-report-json').value=sampleReportJson()">换一批示例编码</button></div>
+        <div class="form-row"><label>目标应用（自动使用其 DEV 凭证签名）</label>
+          <select onchange="adminState.selectedAppId=this.value;renderReport()">${adminState.apps.map(a => `<option value="${esc(a.app_id)}" ${app && a.app_id === app.app_id ? 'selected' : ''}>${esc(a.name)} (${esc(a.app_id)})</option>`).join('')}</select>
+        </div>
+        <div class="grid grid-2">
+          <div class="form-row"><label>DEV client_id</label><input id="report-client-id" value="${esc(devCred?.client_id || '')}" /></div>
+          <div class="form-row"><label>DEV client_secret</label><input id="report-client-secret" value="${esc(devCred?.dev_secret_plain || '')}" /></div>
+        </div>
+        <div class="form-row"><label>上报载荷 JSON</label><textarea id="admin-report-json" rows="12" class="mono">${esc(sampleReportJson())}</textarea></div>
+        <button class="btn" onclick="submitAdminReport('${esc(app?.app_id || '')}')">签名并上报（仅 DEV）</button>
+        ${adminState.reportResult ? `<h3 style="margin-top:16px">最近响应</h3><pre>${esc(JSON.stringify(adminState.reportResult, null, 2))}</pre>` : ''}
+      </div>
+      <div>
+        <div class="card">
+          <div class="card-header"><h2>草稿上报记录（${adminState.reports.length}）</h2></div>
+          <div class="table-wrap"><table><thead><tr><th>report_id / draft</th><th>应用</th><th>结果与操作</th></tr></thead><tbody>
+            ${adminState.reports.slice().reverse().map(r => `<tr>
+              <td class="mono" style="font-size:11px">${esc(r.report_id)}<br/>${esc(r.draft_version_id || '-')}</td>
+              <td><code>${esc(r.app_id)}</code></td>
+              <td>${statusBadge(r.validation_status)} ${r.draft_version_id ? `<button class="btn btn-sm" onclick="submitAdminRelease('${esc(r.app_id)}','${esc(r.draft_version_id)}')">提交发布</button>` : ''}</td>
+            </tr>`).join('') || '<tr><td colspan="3">暂无上报记录</td></tr>'}
+          </tbody></table></div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h2>发布审核队列（${adminState.releases.length}）</h2></div>
+          <div class="table-wrap"><table><thead><tr><th>release_id</th><th>应用</th><th>状态</th><th>审批</th></tr></thead><tbody>
+            ${adminState.releases.slice().reverse().map(r => `<tr>
+              <td class="mono" style="font-size:11px">${esc(r.release_id)}</td><td><code>${esc(r.app_id)}</code></td><td>${statusBadge(r.release_status)}</td>
+              <td>${r.release_status === 'PENDING' ? `<button class="btn btn-sm" onclick="reviewAdminRelease('${esc(r.release_id)}',true)">批准</button><button class="btn btn-sm btn-danger" onclick="reviewAdminRelease('${esc(r.release_id)}',false)">驳回</button>` : '<span class="hint">已办结</span>'}</td>
+            </tr>`).join('') || '<tr><td colspan="4">暂无发布申请</td></tr>'}
+          </tbody></table></div>
+        </div>
+      </div>
+    </div>`;
+}
+async function submitAdminReport(appId) {
+  try {
+    const body = JSON.parse(document.getElementById('admin-report-json').value);
+    body.report_id = body.report_id || 'rep_' + Date.now().toString(36);
+    const cid = document.getElementById('report-client-id').value.trim();
+    const sec = document.getElementById('report-client-secret').value.trim();
+    const d = await signedAppFetch(cid, sec, 'POST', `/open/apps/${appId}/entitlements:report`, body);
+    adminState.reportResult = d;
+    toast(`上报成功：${d.validation_status}，草稿 ${d.draft_version_id || '无'}`);
+    await refreshAdminAll(); renderReport();
+  } catch (e) { toast('上报失败：' + e.message, true); }
+}
+async function submitAdminRelease(appId, draftId) {
+  try {
+    const cid = document.getElementById('report-client-id').value.trim();
+    const sec = document.getElementById('report-client-secret').value.trim();
+    await signedAppFetch(cid, sec, 'POST', `/open/apps/${appId}/entitlements/drafts/${draftId}/submit-release`, { draft_version_id: draftId });
+    toast('已提交发布申请'); await refreshAdminAll(); renderReport();
+  } catch (e) { toast(e.message, true); }
+}
+async function reviewAdminRelease(id, approve) {
+  try { await adminApi('POST', `/open/entitlement-releases/${id}/review`, { approve }); toast(approve ? '已批准，权益已发布生效' : '已驳回'); await refreshAdminAll(); renderReport(); }
+  catch (e) { toast(e.message, true); }
+}
+
+// ================= 前台普通用户 =================
+function renderUsers() {
+  const el = document.getElementById('view-users');
+  el.innerHTML = `
+    <div class="page-head"><div><h1>前台普通用户列表（${adminState.users.length}）</h1><p class="sub">普通用户账号数据（users 表），与后台管理员账号（admins 表）物理分离</p></div><button class="btn btn-sm btn-ghost" onclick="refreshAdminAll()">刷新</button></div>
+    <div class="card">
+      <div class="table-wrap"><table>
+        <thead><tr><th>用户 ID</th><th>标识</th><th>昵称</th><th>注册来源</th><th>在各应用注册的会员</th><th>注册时间</th></tr></thead>
+        <tbody>${adminState.users.map(u => `<tr>
+          <td class="mono" style="font-size:11px">${esc(u.user_id)}</td>
+          <td><span class="badge badge-neutral">${esc(u.identifier_type)}</span><br/><span class="mono">${esc(u.identifier_masked)}</span></td>
+          <td>${esc(u.nickname)}</td>
+          <td><code style="font-size:11px">${esc(u.registration_source)}</code></td>
+          <td>${u.app_memberships.length ? u.app_memberships.map(m => `<div style="margin-bottom:3px"><code>${esc(m.app_id)}</code> ${esc(m.app_name)} → <b>${esc(levelLabel(m.level_code))}</b></div>`).join('') : '<span class="hint">仅平台通用</span>'}</td>
+          <td class="mono">${fmtTime(u.registered_at)}</td></tr>`).join('')}</tbody>
+      </table></div>
+    </div>`;
+}
+
+// ================= 后台管理员管理 =================
+function renderAdmins() {
+  const el = document.getElementById('view-admins');
+  const isSuper = adminState.admin?.role === 'SUPER_ADMIN';
+  el.innerHTML = `
+    <div class="page-head"><div><h1>后台管理员管理（admins 表）</h1><p class="sub">每个管理员拥有唯一的后台管理 ID（admin_id），应用通过 owner_admin_id 绑定后台管理 ID；超级管理员可创建新的后台管理员账号</p></div></div>
+    <div class="grid grid-2">
+      <div class="card">
+        <div class="card-header"><h2>管理员列表（${adminState.admins.length}）</h2></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>后台管理 ID（admin_id）</th><th>账号 / 姓名</th><th>角色</th><th>最近登录</th></tr></thead>
+          <tbody>${adminState.admins.map(a => `<tr>
+            <td><span class="admin-tag">${esc(a.admin_id)}</span><button class="copy-btn" onclick="copyAdminText('${esc(a.admin_id)}')">复制</button></td>
+            <td><strong>${esc(a.display_name)}</strong><br/><code>${esc(a.login_name)}</code></td>
+            <td><span class="role-pill role-${esc(a.role)}">${esc(a.role)}</span></td>
+            <td class="mono">${fmtTime(a.last_login_at)}</td></tr>`).join('')}</tbody>
+        </table></div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h2>新建后台管理员账号</h2>${isSuper ? '<span class="badge badge-ok">超级管理员权限</span>' : '<span class="badge badge-warn">需超级管理员</span>'}</div>
+        <div class="grid grid-2">
+          <div class="form-row"><label>登录账号（4-32位字母数字下划线）</label><input id="new-adm-login" placeholder="例如：ops_zhangsan" /></div>
+          <div class="form-row"><label>显示姓名</label><input id="new-adm-display" placeholder="例如：运营张三" /></div>
+        </div>
+        <div class="grid grid-2">
+          <div class="form-row"><label>初始密码（至少 8 位）</label><input id="new-adm-pwd" type="password" placeholder="至少 8 位" /></div>
+          <div class="form-row"><label>角色</label><select id="new-adm-role"><option value="APP_ADMIN">APP_ADMIN（普通应用管理员）</option><option value="SUPER_ADMIN">SUPER_ADMIN（超级管理员）</option></select></div>
+        </div>
+        <p class="hint" style="margin-bottom:12px">普通后台管理员（APP_ADMIN）登录后只能查看和管理绑定给自己（owner_admin_id = 其 admin_id）的应用，且创建应用时只能绑定自己的后台管理 ID。</p>
+        <button class="btn" onclick="createAdminAccount()" ${!isSuper ? 'disabled' : ''}>创建后台管理员</button>
+      </div>
+    </div>`;
+}
+async function createAdminAccount() {
+  try {
+    const body = {
+      login_name: document.getElementById('new-adm-login').value.trim(),
+      display_name: document.getElementById('new-adm-display').value.trim(),
+      password: document.getElementById('new-adm-pwd').value,
+      role: document.getElementById('new-adm-role').value
+    };
+    const d = await adminApi('POST', '/api/admin/admins', body);
+    toast(`后台管理员已创建，其后台管理 ID 为：${d.admin_id}`);
+    await refreshAdminAll(); renderAdmins();
+  } catch (e) { toast(e.message, true); }
+}
+
+// ================= 全局消息与审计 =================
+function renderOutbox() {
+  const el = document.getElementById('view-outbox');
+  el.innerHTML = `
+    <div class="page-head"><div><h1>全局消息 Outbox（管理员视角）</h1><p class="sub">仅后台管理员可查看全平台消息投递流水；普通用户在前台只能看到本人的消息</p></div><button class="btn btn-sm btn-ghost" onclick="refreshAdminAll()">刷新</button></div>
+    <div class="card"><div class="table-wrap"><table>
+      <thead><tr><th>时间</th><th>场景 / 通道</th><th>收件人</th><th>正文</th><th>状态</th><th>归属应用</th></tr></thead>
+      <tbody>${adminState.messages.map(m => `<tr>
+        <td class="mono">${fmtTime(m.sent_at)}</td><td><code>${esc(m.scene)}</code><br/><span class="badge badge-neutral">${esc(m.channel)}</span></td>
+        <td class="mono">${esc(m.recipient_masked)}</td><td>${esc(m.content.slice(0, 60))}</td><td>${statusBadge(m.status)}</td><td><code>${esc(m.app_id)}</code></td>
+      </tr>`).join('') || '<tr><td colspan="6">暂无消息</td></tr>'}</tbody>
+    </table></div></div>`;
+}
+function renderEvents() {
+  const el = document.getElementById('view-events');
+  el.innerHTML = `
+    <div class="page-head"><div><h1>领域事件与审计日志（仅后台可见）</h1><p class="sub">注意审计日志中的 actor_type 区分：ADMIN（后台管理员）与 USER（前台普通用户）</p></div></div>
+    <div class="card">
+      <div class="tabs">
+        <button class="tab ${adminState.eventTab === 'events' ? 'active' : ''}" onclick="adminState.eventTab='events';renderEvents()">领域事件 (${adminState.events.length})</button>
+        <button class="tab ${adminState.eventTab === 'audit' ? 'active' : ''}" onclick="adminState.eventTab='audit';renderEvents()">审计日志 (${adminState.audits.length})</button>
+      </div>
+      ${adminState.eventTab === 'events' ? `<div class="table-wrap"><table><thead><tr><th>事件类型</th><th>时间</th><th>应用 / 用户</th><th>载荷</th></tr></thead><tbody>
+        ${adminState.events.map(e => `<tr><td><code>${esc(e.event_type)}</code></td><td class="mono">${fmtTime(e.occurred_at)}</td><td class="mono">${esc(e.app_id || '-')}<br/>${esc(e.user_id || '-')}</td><td><pre style="max-height:90px;font-size:11px;padding:6px">${esc(JSON.stringify(e.payload).slice(0, 240))}</pre></td></tr>`).join('') || '<tr><td colspan="4">暂无</td></tr>'}</tbody></table></div>`
+        : `<div class="table-wrap"><table><thead><tr><th>动作</th><th>执行主体</th><th>目标</th><th>归属应用</th><th>时间</th></tr></thead><tbody>
+          ${adminState.audits.map(a => `<tr><td><code>${esc(a.action)}</code></td><td><span class="badge ${a.actor_type === 'ADMIN' ? 'badge-warn' : 'badge-info'}">${esc(a.actor_type)}</span> <code>${esc(a.actor_id)}</code></td><td class="mono" style="font-size:11px">${esc(a.target_type)}<br/>${esc(a.target_id)}</td><td class="mono">${esc(a.app_id)}</td><td class="mono">${fmtTime(a.created_at)}</td></tr>`).join('') || '<tr><td colspan="5">暂无</td></tr>'}</tbody></table></div>`}
+    </div>`;
+}
+
+/* ==================== 支付通道设置、支付订单与授权产品目录（后台管理端） ==================== */
+
+async function loadPaymentAdminData() {
+  try { adminState.paymentConfig = await adminApi('GET', '/api/admin/payments/config'); }
+  catch { adminState.paymentConfig = null; }
+  try { adminState.paymentOrders = await adminApi('GET', '/api/admin/payments/orders'); }
+  catch { adminState.paymentOrders = []; }
+  try { adminState.licenseProducts = await adminApi('GET', '/api/admin/license-products'); }
+  catch { adminState.licenseProducts = []; }
+}
+
+function copyTextBtn(text, label = '复制') {
+  return `<button type="button" class="btn btn-xs btn-outline" style="padding:2px 8px;font-size:11px" onclick='copyAdminText(${JSON.stringify(text)})'>${label}</button>`;
+}
+
+function secretPlaceholder(state, label) {
+  return state && state.configured ? `${label}已配置（留空保持不变）：${state.mask}` : `请填写${label}`;
+}
+
+function renderAdminPaymentSettings() {
+  const el = document.getElementById('view-paymentSettings');
+  if (!el) return;
+  if (!adminState.paymentConfig) {
+    el.innerHTML = `<div class="page-head"><div><h1>支付通道设置</h1><p class="sub">配置支付宝当面付、PayPal、Stripe Checkout 支付参数</p></div></div>
+      <div class="card"><p class="hint">支付配置仅超级管理员（SUPER_ADMIN）可查看和修改，请使用超级管理员账号登录后台。</p></div>`;
+    return;
+  }
+  const c = adminState.paymentConfig;
+  const a = c.alipay_f2f, p = c.paypal, s = c.stripe_checkout;
+  const fstyle = 'margin-bottom:10px';
+  const lstyle = 'display:block;font-size:12.5px;font-weight:600;margin-bottom:5px;color:#334155';
+  el.innerHTML = `
+    <div class="page-head">
+      <div><h1>支付通道设置</h1><p class="sub">为用户中心前台「授权管理 → 开通 VIP」收银台提供支付宝当面付、PayPal、Stripe Checkout 在线收款；密钥只存服务端，不回传明文</p></div>
+      <button class="btn" onclick="saveAdminPaymentConfig()">保存全部支付配置</button>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h2>回调与回跳基础设置</h2><span class="badge ${c.dev_env ? 'badge-info' : 'badge-warn'}">当前运行环境：${c.dev_env ? 'DEV' : 'PROD'}</span></div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px">
+        <div>
+          <label style="${lstyle}">用户中心对外可达地址（public_base_url）</label>
+          <input id="pay-public_base_url" value="${esc(c.public_base_url || '')}" placeholder="留空按访问请求自动推断，如 https://uc.example.com" />
+          <div class="hint" style="margin-top:4px">用于自动拼接异步通知 notify_url 与支付成功回跳地址；公网部署请务必填写外网可访问域名</div>
+        </div>
+        <div>
+          <label style="${lstyle}">开发环境模拟支付</label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px;padding:8px 0"><input type="checkbox" id="pay-dev_sim_enabled" ${c.dev_sim_enabled ? 'checked' : ''} /> DEV 环境允许「模拟支付」（正式环境 PROD 始终禁用）</label>
+        </div>
+      </div>
+      <div style="margin-top:12px;display:grid;grid-template-columns:1fr;gap:6px;font-size:12px;color:#475569">
+        <div>支付宝异步通知地址（notify_url）：<code class="mono">${esc(a.notify_url_effective)}</code> ${copyTextBtn(a.notify_url_effective)}</div>
+        <div>PayPal Webhook 地址：<code class="mono">${esc(p.notify_url_effective)}</code> ${copyTextBtn(p.notify_url_effective)}</div>
+        <div>Stripe Webhook 地址：<code class="mono">${esc(s.notify_url_effective)}</code> ${copyTextBtn(s.notify_url_effective)}</div>
+      </div>
+    </div>
+
+    <div class="card" style="border-left:4px solid #1677ff">
+      <div class="card-header">
+        <h2>支付宝当面付 <span class="badge badge-ok" style="margin-left:6px">扫码支付</span></h2>
+        <div class="form-inline">
+          <span class="badge ${a.configured ? 'badge-ok' : 'badge-warn'}">${a.configured ? '已启用且配置完整' : '未启用或未配齐'}</span>
+          <button class="btn btn-sm btn-outline" onclick="testAdminPaymentChannel('ALIPAY_F2F')">连接与签名自检</button>
+        </div>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:13px;margin-bottom:12px"><input type="checkbox" id="ali-enabled" ${a.enabled ? 'checked' : ''} /> 启用支付宝当面付通道</label>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px">
+        <div><label style="${lstyle}">支付宝 AppID <span style="color:#dc2626">*</span></label><input id="ali-app_id" value="${esc(a.app_id || '')}" placeholder="例如 2021000000000000" /></div>
+        <div><label style="${lstyle}">网关地址 gateway</label><input id="ali-gateway" value="${esc(a.gateway || '')}" placeholder="https://openapi.alipay.com/gateway.do" /><div class="hint" style="margin-top:3px">正式：https://openapi.alipay.com/gateway.do ｜ 沙箱：https://openapi-sandbox.dl.alipaydev.com/gateway.do</div></div>
+      </div>
+      <div style="margin-top:10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px">
+        <div><label style="${lstyle}">应用私钥（商户 RSA2 私钥）<span style="color:#dc2626">*</span></label><textarea id="ali-private_key" rows="4" placeholder="${esc(secretPlaceholder(a.private_key_state, '应用私钥'))}" style="font-family:monospace;font-size:11px"></textarea><div class="hint">支持 PKCS8 / PKCS1 PEM 或纯 base64 字符串</div></div>
+        <div><label style="${lstyle}">支付宝公钥（验签公钥，非应用公钥）<span style="color:#dc2626">*</span></label><textarea id="ali-public_key" rows="4" placeholder="${esc(secretPlaceholder(a.public_key_state, '支付宝公钥'))}" style="font-family:monospace;font-size:11px"></textarea><div class="hint">用于验证支付宝异步通知签名，请从开放平台获取「支付宝公钥」</div></div>
+      </div>
+      <div style="margin-top:10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px">
+        <div><label style="${lstyle}">异步通知地址覆盖（可选）</label><input id="ali-notify_url" value="${esc(a.notify_url || '')}" placeholder="默认自动使用 ${esc(a.notify_url_effective)}" /></div>
+        <div><label style="${lstyle}">订单超时时间 timeout_express</label><input id="ali-timeout_express" value="${esc(a.timeout_express || '30m')}" placeholder="30m" /></div>
+      </div>
+      <div id="test-msg-ALIPAY_F2F" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card" style="border-left:4px solid #003087">
+      <div class="card-header">
+        <h2>PayPal（Orders v2 收银台）</h2>
+        <div class="form-inline">
+          <span class="badge ${p.configured ? 'badge-ok' : 'badge-warn'}">${p.configured ? '已启用且配置完整' : '未启用或未配齐'}</span>
+          <button class="btn btn-sm btn-outline" onclick="testAdminPaymentChannel('PAYPAL')">OAuth 认证测试</button>
+        </div>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:13px;margin-bottom:12px"><input type="checkbox" id="pp-enabled" ${p.enabled ? 'checked' : ''} /> 启用 PayPal 支付通道</label>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px">
+        <div><label style="${lstyle}">运行模式 environment</label><select id="pp-environment"><option value="sandbox" ${p.environment === 'sandbox' ? 'selected' : ''}>sandbox 沙箱环境</option><option value="live" ${p.environment === 'live' ? 'selected' : ''}>live 正式环境</option></select></div>
+        <div><label style="${lstyle}">Client ID <span style="color:#dc2626">*</span></label><input id="pp-client_id" value="${esc(p.client_id || '')}" placeholder="PayPal REST App Client ID" /></div>
+        <div><label style="${lstyle}">Client Secret <span style="color:#dc2626">*</span></label><input id="pp-client_secret" type="password" autocomplete="new-password" value="" placeholder="${esc(secretPlaceholder(p.client_secret_state, 'Client Secret'))}" /></div>
+      </div>
+      <div style="margin-top:10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px">
+        <div><label style="${lstyle}">收款币种 currency</label><input id="pp-currency" value="${esc(p.currency || 'USD')}" placeholder="USD" /></div>
+        <div><label style="${lstyle}">收款金额 price</label><input id="pp-price" type="number" step="0.01" min="0.5" value="${esc(p.price ?? 15)}" /><div class="hint">独立币种定价（如 99 CNY 对应 15 USD）</div></div>
+        <div><label style="${lstyle}">Webhook ID（回调验签用）</label><input id="pp-webhook_id" value="${esc(p.webhook_id || '')}" placeholder="在 PayPal 开发者后台订阅 Webhook 后获取" /></div>
+        <div><label style="${lstyle}">API Base 覆盖（可选）</label><input id="pp-base_url" value="${esc(p.base_url || '')}" placeholder="默认自动：${esc(p.base_url_effective)}" /></div>
+      </div>
+      <div id="test-msg-PAYPAL" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card" style="border-left:4px solid #635bff">
+      <div class="card-header">
+        <h2>Stripe Checkout（托管收银台）</h2>
+        <div class="form-inline">
+          <span class="badge ${s.configured ? 'badge-ok' : 'badge-warn'}">${s.configured ? '已启用且配置完整' : '未启用或未配齐'}</span>
+          <button class="btn btn-sm btn-outline" onclick="testAdminPaymentChannel('STRIPE_CHECKOUT')">API Key 连接测试</button>
+        </div>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:13px;margin-bottom:12px"><input type="checkbox" id="st-enabled" ${s.enabled ? 'checked' : ''} /> 启用 Stripe Checkout 支付通道</label>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px">
+        <div><label style="${lstyle}">Secret Key <span style="color:#dc2626">*</span></label><input id="st-secret_key" type="password" autocomplete="new-password" value="" placeholder="${esc(secretPlaceholder(s.secret_key_state, 'Secret Key'))}" /></div>
+        <div><label style="${lstyle}">Publishable Key（可选）</label><input id="st-publishable_key" value="${esc(s.publishable_key || '')}" placeholder="pk_test_... / pk_live_..." /></div>
+        <div><label style="${lstyle}">Webhook Signing Secret <span style="color:#dc2626">*</span></label><input id="st-webhook_secret" type="password" autocomplete="new-password" value="" placeholder="${esc(secretPlaceholder(s.webhook_secret_state, 'whsec_ 密钥'))}" /></div>
+      </div>
+      <div style="margin-top:10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px">
+        <div><label style="${lstyle}">收款币种 currency</label><input id="st-currency" value="${esc(s.currency || 'usd')}" placeholder="usd" /></div>
+        <div><label style="${lstyle}">收款金额 price</label><input id="st-price" type="number" step="0.01" min="0.5" value="${esc(s.price ?? 15)}" /></div>
+        <div><label style="${lstyle}">API Base 覆盖（可选）</label><input id="st-api_base" value="${esc(s.api_base || '')}" placeholder="https://api.stripe.com" /></div>
+      </div>
+      <div class="hint" style="margin-top:8px">Stripe Webhook 订阅事件请勾选 <code>checkout.session.completed</code>（回调地址见上方回调列表）。</div>
+      <div id="test-msg-STRIPE_CHECKOUT" style="margin-top:8px"></div>
+    </div>
+
+    <div style="display:flex;justify-content:flex-end;margin-bottom:30px"><button class="btn btn-lg" onclick="saveAdminPaymentConfig()">保存全部支付配置</button></div>`;
+}
+
+function val(id) { return document.getElementById(id)?.value ?? ''; }
+function chk(id) { return Boolean(document.getElementById(id)?.checked); }
+
+async function saveAdminPaymentConfig() {
+  const payload = {
+    public_base_url: val('pay-public_base_url').trim(),
+    dev_sim_enabled: chk('pay-dev_sim_enabled'),
+    alipay_f2f: {
+      enabled: chk('ali-enabled'), app_id: val('ali-app_id').trim(),
+      private_key: val('ali-private_key').trim(), public_key: val('ali-public_key').trim(),
+      gateway: val('ali-gateway').trim(), notify_url: val('ali-notify_url').trim(),
+      timeout_express: val('ali-timeout_express').trim() || '30m'
+    },
+    paypal: {
+      enabled: chk('pp-enabled'), environment: val('pp-environment') || 'sandbox',
+      client_id: val('pp-client_id').trim(), client_secret: val('pp-client_secret').trim(),
+      currency: val('pp-currency').trim() || 'USD', price: Number(val('pp-price') || 15),
+      webhook_id: val('pp-webhook_id').trim(), base_url: val('pp-base_url').trim()
+    },
+    stripe_checkout: {
+      enabled: chk('st-enabled'), publishable_key: val('st-publishable_key').trim(),
+      secret_key: val('st-secret_key').trim(), webhook_secret: val('st-webhook_secret').trim(),
+      currency: val('st-currency').trim() || 'usd', price: Number(val('st-price') || 15),
+      api_base: val('st-api_base').trim()
+    }
+  };
+  try {
+    adminState.paymentConfig = await adminApi('PATCH', '/api/admin/payments/config', payload);
+    toast('支付配置已保存（密钥留空项保持原值不变）');
+    renderAdminPaymentSettings();
+  } catch (e) {
+    toast('保存支付配置失败：' + e.message, true);
+  }
+}
+
+async function testAdminPaymentChannel(channel) {
+  // 先保存当前表单（saveAdminPaymentConfig 会重绘表单 DOM，因此之后再重新获取结果容器）
+  await saveAdminPaymentConfig();
+  let box = document.getElementById('test-msg-' + channel);
+  if (box) box.innerHTML = '<div class="hint">正在请求支付网关测试连接...</div>';
+  try {
+    const res = await adminApi('POST', '/api/admin/payments/test-connection', { channel });
+    box = document.getElementById('test-msg-' + channel);
+    if (box) box.innerHTML = `<div style="padding:10px 12px;border-radius:8px;font-size:12.5px;background:${res.ok ? '#f0fdf4' : '#fef2f2'};color:${res.ok ? '#166534' : '#b91c1c'};border:1px solid ${res.ok ? '#bbf7d0' : '#fecaca'}">${res.ok ? '✓ ' : '✕ '}${esc(res.message)}</div>`;
+    if (!res.ok) toast(res.message, true);
+  } catch (e) {
+    box = document.getElementById('test-msg-' + channel);
+    if (box) box.innerHTML = `<div style="padding:10px 12px;border-radius:8px;font-size:12.5px;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca">✕ ${esc(e.message)}</div>`;
+    toast(e.message, true);
+  }
+}
+
+async function reloadAdminPaymentOrders() {
+  const qs = new URLSearchParams();
+  if (adminState.payOrderFilter.status) qs.set('status', adminState.payOrderFilter.status);
+  if (adminState.payOrderFilter.channel) qs.set('channel', adminState.payOrderFilter.channel);
+  adminState.paymentOrders = await adminApi('GET', '/api/admin/payments/orders' + (qs.toString() ? '?' + qs.toString() : ''));
+  renderAdminPaymentOrders();
+}
+
+function adminPayStatusBadge(st) {
+  const map = { PAID: ['badge-ok', '已支付'], PENDING: ['badge-warn', '待支付'], CLOSED: ['badge-neutral', '已关闭'], FAILED: ['badge-danger', '支付失败'] };
+  const [cls, label] = map[st] || ['badge-neutral', st];
+  return `<span class="badge ${cls}">${label}</span>`;
+}
+
+function renderAdminPaymentOrders() {
+  const el = document.getElementById('view-paymentOrders');
+  if (!el) return;
+  if (!adminState.paymentConfig) {
+    el.innerHTML = `<div class="page-head"><div><h1>支付订单管理</h1></div></div><div class="card"><p class="hint">仅超级管理员（SUPER_ADMIN）可查看全站支付订单。</p></div>`;
+    return;
+  }
+  const list = adminState.paymentOrders || [];
+  const paidByCur = {};
+  for (const o of list) {
+    if (o.status === 'PAID') paidByCur[o.currency] = (paidByCur[o.currency] || 0) + Number(o.amount);
+  }
+  const f = adminState.payOrderFilter;
+  el.innerHTML = `
+    <div class="page-head">
+      <div><h1>支付订单管理</h1><p class="sub">查看前台用户通过支付宝当面付、PayPal、Stripe Checkout 创建的 VIP 授权订单与支付回调状态</p></div>
+      <button class="btn btn-outline btn-sm" onclick="reloadAdminPaymentOrders()">刷新订单</button>
+    </div>
+    <div class="card">
+      <div class="form-inline" style="margin-bottom:14px">
+        <label style="font-size:13px;font-weight:600">订单状态：</label>
+        <select id="po-f-status" onchange="adminState.payOrderFilter.status=this.value;reloadAdminPaymentOrders()">
+          <option value="" ${!f.status ? 'selected' : ''}>全部状态</option>
+          ${['PAID', 'PENDING', 'CLOSED'].map(s => `<option value="${s}" ${f.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+        </select>
+        <label style="font-size:13px;font-weight:600;margin-left:8px">支付通道：</label>
+        <select id="po-f-channel" onchange="adminState.payOrderFilter.channel=this.value;reloadAdminPaymentOrders()">
+          <option value="" ${!f.channel ? 'selected' : ''}>全部通道</option>
+          ${['ALIPAY_F2F', 'PAYPAL', 'STRIPE_CHECKOUT', 'DEV_SIM'].map(c => `<option value="${c}" ${f.channel === c ? 'selected' : ''}>${c}</option>`).join('')}
+        </select>
+        <span class="badge badge-info">筛选结果 ${list.length} 笔</span>
+        <span class="badge badge-ok">已收款合计：${Object.entries(paidByCur).map(([c, v]) => `${v.toFixed(2)} ${c}`).join(' ＋ ') || '0'}</span>
+      </div>
+      <div class="table-wrap" style="overflow-x:auto"><table style="min-width:1080px">
+        <thead><tr><th>商户订单号</th><th>用户 / 项目</th><th>绑定域名 / 应用ID</th><th>支付通道</th><th>金额</th><th>状态</th><th>第三方流水号</th><th>时间</th><th>操作</th></tr></thead>
+        <tbody>
+          ${list.map(o => `<tr>
+            <td><code class="mono">${esc(o.out_trade_no)}</code><br/><span class="hint">${esc(o.subject.slice(0, 24))}</span></td>
+            <td><div style="font-weight:600">${esc(o.user_label || o.user_id)}</div><span class="badge badge-info" style="font-size:10px">${esc(o.product_name || o.product_code)}</span></td>
+            <td><code class="mono">${esc(o.domain || '-')}</code><br/><span class="mono hint">${esc(o.app_id)}</span></td>
+            <td>${esc(o.channel_name || o.channel)}</td>
+            <td style="font-weight:700">${esc(o.amount)} ${esc(o.currency)}</td>
+            <td>${adminPayStatusBadge(o.status)}${o.last_message ? `<br/><span class="hint" style="font-size:10.5px">${esc(o.last_message.slice(0, 24))}</span>` : ''}</td>
+            <td><code class="mono" style="font-size:11px">${esc(o.provider_trade_no || '-')}</code></td>
+            <td style="font-size:11px;color:#64748b">创建：${fmtTime(o.created_at)}${o.paid_at ? '<br/>支付：' + fmtTime(o.paid_at) : ''}</td>
+            <td>
+              ${o.status === 'PENDING' ? `<button class="btn btn-xs btn-outline" onclick="adminSyncOrder('${esc(o.out_trade_no)}')">同步网关</button> <button class="btn btn-xs btn-ghost" style="color:#dc2626" onclick="adminCloseOrder('${esc(o.out_trade_no)}')">关闭</button>` : '-'}
+            </td>
+          </tr>`).join('') || '<tr><td colspan="9" style="text-align:center;color:#64748b;padding:26px">暂无支付订单记录</td></tr>'}
+        </tbody>
+      </table></div>
+    </div>`;
+}
+
+async function adminSyncOrder(outTradeNo) {
+  try {
+    const res = await adminApi('POST', `/api/v1/payments/orders/${encodeURIComponent(outTradeNo)}/sync`, {});
+    toast(res.paid ? '订单已确认支付成功并入账' : (res.order?.last_message || '已同步，订单仍为待支付状态'), !res.paid);
+    await loadPaymentAdminData();
+    renderAdminPaymentOrders();
+  } catch (e) { toast('同步失败：' + e.message, true); }
+}
+
+async function adminCloseOrder(outTradeNo) {
+  if (!confirm(`确认关闭待支付订单 ${outTradeNo} 吗？（关闭后不再对该本地单自动入账，第三方真实已扣款除外）`)) return;
+  try {
+    await adminApi('POST', `/api/admin/payments/orders/${encodeURIComponent(outTradeNo)}/close`, {});
+    toast('订单已关闭');
+    await loadPaymentAdminData();
+    renderAdminPaymentOrders();
+  } catch (e) { toast('关闭失败：' + e.message, true); }
+}
+
+function openProductForm(code) {
+  adminState.editingProductCode = code || '';
+  adminState.showProductForm = true;
+  renderAdminLicenseProducts();
+  setTimeout(() => document.getElementById('lp-name')?.focus(), 50);
+}
+
+function modulesToText(mods) {
+  return (mods || []).map(m => `${m.key}:${m.name}`).join('\n');
+}
+function linesToList(s) {
+  return String(s || '').split(/[\n,，、]/).map(x => x.trim()).filter(Boolean);
+}
+
+function renderAdminLicenseProducts() {
+  const el = document.getElementById('view-licenseProducts');
+  if (!el) return;
+  if (!adminState.paymentConfig) {
+    el.innerHTML = `<div class="page-head"><div><h1>授权产品目录</h1></div></div><div class="card"><p class="hint">仅超级管理员（SUPER_ADMIN）可管理授权产品目录。</p></div>`;
+    return;
+  }
+  const list = adminState.licenseProducts || [];
+  const editing = adminState.editingProductCode ? list.find(p => p.product_code === adminState.editingProductCode) : null;
+  const p = editing || {
+    product_code: '', name: '', en_name: '', logo_text: '', accent: '#0ea5e9', price: 99, currency: 'CNY',
+    tagline: '', description: '', site_noun: '站点', plan_name: 'VIP 全功能授权套餐', module_desc: '',
+    admin_entry: '授权设置', modules: [{ key: 'pro', code: '', name: '专业版功能' }], basic_features: ['基础功能'],
+    guide_steps: [], enabled: true
+  };
+
+  const formHtml = adminState.showProductForm ? `
+    <div class="card" style="border:1.5px solid #4f46e5;background:#fcfcff">
+      <div class="card-header">
+        <h2>${editing ? `编辑授权产品：${esc(editing.name)}（${esc(editing.product_code)}）` : '新增授权产品（后续新项目）'}</h2>
+        <button class="btn btn-sm btn-ghost" onclick="adminState.showProductForm=false;renderAdminLicenseProducts()">收起表单</button>
+      </div>
+      <div class="hint" style="margin-bottom:12px">保存并启用后，该产品会自动出现在前台用户中心「授权管理 → 授权程序选择」中；用户选择该项目后才显示此处的套餐与模块说明。</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px">
+        <div><label class="hint" style="font-weight:600;display:block;margin-bottom:4px">产品代号 product_code（英文，唯一）*</label><input id="lp-code" value="${esc(p.product_code)}" ${editing ? 'disabled' : ''} placeholder="如 forumpro / shopcms" /></div>
+        <div><label class="hint" style="font-weight:600;display:block;margin-bottom:4px">中文名称 *</label><input id="lp-name" value="${esc(p.name)}" placeholder="如 混元社区 / 混元商城" /></div>
+        <div><label class="hint" style="font-weight:600;display:block;margin-bottom:4px">英文标识 en_name</label><input id="lp-en" value="${esc(p.en_name)}" placeholder="如 forumpro" /></div>
+        <div><label class="hint" style="font-weight:600;display:block;margin-bottom:4px">徽标字 logo_text / 颜色</label><div style="display:flex;gap:6px"><input id="lp-logo" value="${esc(p.logo_text)}" maxlength="4" style="width:70px" /><input id="lp-accent" value="${esc(p.accent)}" placeholder="#0ea5e9" /></div></div>
+        <div><label class="hint" style="font-weight:600;display:block;margin-bottom:4px">VIP 买断价格 price</label><input id="lp-price" type="number" min="0" step="0.01" value="${esc(p.price)}" /></div>
+        <div><label class="hint" style="font-weight:600;display:block;margin-bottom:4px">套餐币种 currency</label><input id="lp-currency" value="${esc(p.currency || 'CNY')}" placeholder="CNY" /></div>
+        <div><label class="hint" style="font-weight:600;display:block;margin-bottom:4px">站点称呼 site_noun</label><input id="lp-sitenoun" value="${esc(p.site_noun)}" placeholder="如 博客站点 / 论坛站点" /></div>
+        <div><label class="hint" style="font-weight:600;display:block;margin-bottom:4px">套餐名称 plan_name</label><input id="lp-planname" value="${esc(p.plan_name)}" /></div>
+        <div><label class="hint" style="font-weight:600;display:block;margin-bottom:4px">排序 sort（数字小排前）</label><input id="lp-sort" type="number" value="${esc(p.sort ?? 99)}" /></div>
+      </div>
+      <div style="margin-top:10px"><label class="hint" style="font-weight:600;display:block;margin-bottom:4px">一句话简介 tagline</label><input id="lp-tagline" value="${esc(p.tagline)}" style="width:100%" /></div>
+      <div style="margin-top:10px"><label class="hint" style="font-weight:600;display:block;margin-bottom:4px">选择该项目后显示的详细介绍 description</label><textarea id="lp-desc" rows="2" style="width:100%">${esc(p.description)}</textarea></div>
+      <div style="margin-top:10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px">
+        <div>
+          <label class="hint" style="font-weight:600;display:block;margin-bottom:4px">VIP 模块列表（每行一个：key:模块名称）</label>
+          <textarea id="lp-modules" rows="5" style="width:100%;font-family:monospace;font-size:12px">${esc(modulesToText(p.modules))}</textarea>
+          <div class="hint">key 用英文小写/数字/下划线，如 novel:小说模块、forum:论坛模块；权益编码自动按产品前缀生成（hyblog 保留 site.*）</div>
+        </div>
+        <div>
+          <label class="hint" style="font-weight:600;display:block;margin-bottom:4px">基础功能说明（逗号或换行分隔）</label>
+          <textarea id="lp-basic" rows="2" style="width:100%">${esc((p.basic_features || []).join('，'))}</textarea>
+          <label class="hint" style="font-weight:600;display:block;margin:8px 0 4px">后台绑定入口名称 admin_entry</label>
+          <input id="lp-entry" value="${esc(p.admin_entry)}" style="width:100%" />
+        </div>
+      </div>
+      <div style="margin-top:10px"><label class="hint" style="font-weight:600;display:block;margin-bottom:4px">绑定教程步骤（每行一步）</label><textarea id="lp-guide" rows="4" style="width:100%">${esc((p.guide_steps || []).join('\n'))}</textarea></div>
+      <div class="form-inline" style="margin-top:14px">
+        <label style="font-size:13px;font-weight:600"><input type="checkbox" id="lp-enabled" ${p.enabled ? 'checked' : ''} /> 上架开放（在前台授权程序选择中可见）</label>
+        <button class="btn" onclick="saveLicenseProduct('${editing ? esc(editing.product_code) : ''}')">${editing ? '保存修改' : '创建并加入产品目录'}</button>
+      </div>
+    </div>` : '';
+
+  el.innerHTML = `
+    <div class="page-head">
+      <div><h1>授权产品目录</h1><p class="sub">管理用户中心支持的所有可授权软件项目（内置「混元博客 hyblog」）；新增项目自动进入前台授权程序选择器</p></div>
+      <button class="btn" onclick="openProductForm('')">+ 新增授权项目</button>
+    </div>
+    ${formHtml}
+    <div class="card">
+      <div class="card-header"><h2>已登记产品（${list.length}）</h2><span class="hint">前台「授权管理」只展示状态为「已上架」的项目</span></div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px">
+        ${list.map(x => `<div class="card" style="margin:0;box-shadow:none;border-color:${x.enabled ? '#c7d2fe' : '#e2e8f0'};opacity:${x.enabled ? 1 : 0.78}">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+            <div style="width:36px;height:36px;border-radius:8px;background:${esc(x.accent || '#4f46e5')};color:#fff;font-weight:800;display:flex;align-items:center;justify-content:center">${esc(x.logo_text || x.name.slice(0, 1))}</div>
+            <div>
+              <div style="font-weight:700;font-size:15px">${esc(x.name)} <code class="mono" style="font-size:12px;color:#64748b">${esc(x.product_code)}</code></div>
+              <div>${x.enabled ? '<span class="badge badge-ok">已上架</span>' : '<span class="badge badge-neutral">已下架</span>'} ${x.builtin ? '<span class="badge badge-info">内置</span>' : '<span class="badge badge-warn">自定义</span>'}</div>
+            </div>
+          </div>
+          <div class="hint" style="line-height:1.6;min-height:38px">${esc(x.tagline || '')}</div>
+          <div style="margin-top:8px;font-size:12.5px">VIP 价格：<strong style="color:#4f46e5">${esc(x.price)} ${esc(x.currency)}</strong> · 模块 ${(x.modules || []).length} 个 · 有效授权 ${x.stats?.active || 0} 个</div>
+          <div class="form-inline" style="margin-top:12px">
+            <button class="btn btn-sm btn-outline" onclick="openProductForm('${esc(x.product_code)}')">编辑</button>
+            <button class="btn btn-sm btn-ghost" onclick="toggleProductEnabled('${esc(x.product_code)}', ${x.enabled ? 'false' : 'true'})">${x.enabled ? '下架' : '上架'}</button>
+          </div>
+        </div>`).join('')}
+      </div>
+    </div>`;
+}
+
+async function saveLicenseProduct(existingCode) {
+  const code = val('lp-code').trim().toLowerCase();
+  const rawMods = String(val('lp-modules') || '').split('\n').map(l => l.trim()).filter(Boolean);
+  const modules = [];
+  for (const line of rawMods) {
+    const sep = line.includes(':') ? ':' : (line.includes('：') ? '：' : null);
+    const [k, n] = sep ? [line.slice(0, line.indexOf(sep)).trim(), line.slice(line.indexOf(sep) + 1).trim()] : [line.trim(), line.trim()];
+    if (k && n) modules.push({ key: k.toLowerCase(), name: n });
+  }
+  const body = {
+    name: val('lp-name').trim(), en_name: val('lp-en').trim(), logo_text: val('lp-logo').trim(), accent: val('lp-accent').trim(),
+    price: Number(val('lp-price') || 0), currency: val('lp-currency').trim() || 'CNY',
+    tagline: val('lp-tagline').trim(), description: val('lp-desc').trim(), site_noun: val('lp-sitenoun').trim() || '站点',
+    plan_name: val('lp-planname').trim(), sort: Number(val('lp-sort') || 99), module_desc: '全部增值模块',
+    admin_entry: val('lp-entry').trim(), modules, basic_features: linesToList(val('lp-basic')),
+    guide_steps: String(val('lp-guide') || '').split('\n').map(s => s.trim()).filter(Boolean), enabled: chk('lp-enabled')
+  };
+  try {
+    if (existingCode) {
+      await adminApi('PATCH', `/api/admin/license-products/${encodeURIComponent(existingCode)}`, body);
+      toast('授权产品已更新');
+    } else {
+      await adminApi('POST', '/api/admin/license-products', { ...body, product_code: code });
+      toast(`授权项目「${body.name}」已创建并加入前台选择列表`);
+    }
+    adminState.showProductForm = false;
+    adminState.editingProductCode = '';
+    await loadPaymentAdminData();
+    renderAdminLicenseProducts();
+  } catch (e) { toast('保存失败：' + e.message, true); }
+}
+
+async function toggleProductEnabled(code, enabled) {
+  try {
+    await adminApi('PATCH', `/api/admin/license-products/${encodeURIComponent(code)}`, { enabled });
+    toast(enabled ? '产品已上架' : '产品已下架（前台选择器隐藏，已有授权可继续心跳验证）');
+    await loadPaymentAdminData();
+    renderAdminLicenseProducts();
+  } catch (e) { toast(e.message, true); }
+}
+
+
+// ================= 初始化 =================
+document.querySelectorAll('.nav-item').forEach(btn => btn.addEventListener('click', () => switchAdminView(btn.dataset.view)));
+document.getElementById('btn-admin-refresh').addEventListener('click', async () => { await refreshAdminAll(); toast('后台数据已刷新'); });
+window.addEventListener('popstate', () => switchAdminView(new URLSearchParams(location.search).get('view') || 'dashboard', false));
+
+(async function initAdmin() {
+  if (!adminState.token) { location.replace(ADMIN_BASE + '/login'); return; }
+  try {
+    adminState.admin = await adminApi('GET', '/api/admin/auth/me');
+  } catch {
+    localStorage.removeItem('uc_admin_token');
+    location.replace(ADMIN_BASE + '/login');
+    return;
+  }
+  document.getElementById('admin-boot-gate')?.remove();
+  const initial = new URLSearchParams(location.search).get('view') || 'dashboard';
+  switchAdminView(ADMIN_VIEWS.includes(initial) ? initial : 'dashboard', false);
+  await refreshAdminAll();
+})();
