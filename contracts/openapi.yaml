@@ -1,0 +1,2649 @@
+openapi: 3.0.3
+info:
+  title: UserCenter 统一用户与会员中心 API
+  version: 1.2.0
+  description: '基于当前 MVP（Node.js + TypeScript）实际运行代码生成的 OpenAPI 契约（v1.1：前台用户域与后台管理员域彻底分离）。
+
+    详细字段说明见 docs/09-api-reference.md 与 docs/10-role-isolation-and-app-membership.md；在线调试
+    http://127.0.0.1:3000/docs
+
+
+    权限隔离要点：
+
+    - 前台普通用户 JWT：realm=USER，访问 /api/v1/users/me、订阅、应用权益等；访问任何管理接口返回 403。
+
+    - 后台管理员 JWT：realm=ADMIN、aud=user-center-admin，经 POST /api/admin/auth/login 获取，并校验
+    admin_sessions 会话；不能用于前台用户接口或 SSO。
+
+    - 应用标识 app_id 为 11 位数字字符串（^[1-9]\d{10}$），由后台创建应用时自动生成，并绑定后台管理 ID（owner_admin_id）。
+
+    - 用户注册（传 app_id）、/join、SSO 首次登录或应用侧 /users:register 会自动分配该应用的默认会员等级与权益。'
+servers:
+- url: http://127.0.0.1:3000
+  description: Docker 本地开发容器映射地址
+tags:
+- name: Auth
+  description: M1 身份认证与账户
+- name: Admin
+  description: 后台管理员独立认证、应用创建与管理 ID 绑定、按应用会员分配治理
+- name: OIDC
+  description: M2 OIDC 单点登录与令牌
+- name: Apps
+  description: M3 应用接入与密钥管理
+- name: Membership
+  description: M4 会员等级与订阅
+- name: Entitlements
+  description: M5 权益计算与开发阶段上报发布
+- name: Messages
+  description: M6/M7 消息网关、偏好与到期提醒
+- name: System
+  description: 平台观测、审计与系统健康
+paths:
+  /health:
+    get:
+      tags:
+      - System
+      summary: 服务健康检查
+      security: []
+      responses:
+        '200':
+          description: 服务正常
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  service:
+                    type: string
+                    example: user-center
+                  env:
+                    type: string
+                    example: DEV
+                  time:
+                    type: string
+                    example: '2026-12-26T08:30:00.000Z'
+  /api/v1/auth/verification-codes:
+    post:
+      tags:
+      - Auth
+      summary: 发送验证码（DEV 返回 dev_code）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - target
+              - scene
+              - channel
+              properties:
+                target:
+                  type: string
+                  description: 手机号或邮箱
+                  example: '13800000000'
+                scene:
+                  type: string
+                  enum:
+                  - REGISTER
+                  - LOGIN
+                  - RESET_PASSWORD
+                  - VERIFY_IDENTITY
+                channel:
+                  type: string
+                  enum:
+                  - SMS
+                  - EMAIL
+            example:
+              target: '13800000000'
+              scene: LOGIN
+              channel: SMS
+      responses:
+        '200':
+          description: 发送成功；UC_ENV 非 PROD 时含 dev_code
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code_id:
+                    type: string
+                  expires_at:
+                    type: string
+                  channel:
+                    type: string
+                  scene:
+                    type: string
+                  dev_code:
+                    type: string
+        '409':
+          $ref: '#/components/responses/UserExists'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /api/v1/auth/verification-codes/verify:
+    post:
+      tags:
+      - Auth
+      summary: 校验并消费验证码（成功后一次性失效）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - target
+              - scene
+              - code
+              properties:
+                target:
+                  type: string
+                scene:
+                  type: string
+                  enum:
+                  - REGISTER
+                  - LOGIN
+                  - RESET_PASSWORD
+                  - VERIFY_IDENTITY
+                code:
+                  type: string
+      responses:
+        '200':
+          description: 校验通过
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  verified:
+                    type: boolean
+                    example: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/users:
+    post:
+      tags:
+      - Auth
+      summary: 用户注册（自动创建 FREE 订阅与初始偏好）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - target
+              - code
+              - password
+              properties:
+                target:
+                  type: string
+                  example: '13900001234'
+                code:
+                  type: string
+                  example: '482910'
+                password:
+                  type: string
+                  minLength: 8
+                nickname:
+                  type: string
+                  maxLength: 40
+      responses:
+        '201':
+          description: 注册成功并签发令牌
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/UserExists'
+  /api/v1/auth/login:
+    post:
+      tags:
+      - Auth
+      summary: 密码登录
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - target
+              - password
+              properties:
+                target:
+                  type: string
+                  example: '13800000000'
+                password:
+                  type: string
+                  example: Demo@2026
+      responses:
+        '200':
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /api/v1/auth/login/code:
+    post:
+      tags:
+      - Auth
+      summary: 验证码登录
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - target
+              - code
+              properties:
+                target:
+                  type: string
+                code:
+                  type: string
+      responses:
+        '200':
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/users/me:
+    get:
+      tags:
+      - Auth
+      summary: 获取当前登录用户
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: 用户资料与会员摘要
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserMe'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    patch:
+      tags:
+      - Auth
+      summary: 更新当前用户昵称
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                nickname:
+                  type: string
+                  maxLength: 40
+      responses:
+        '200':
+          description: 更新后的用户资料
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserMe'
+  /oauth/authorize:
+    get:
+      tags:
+      - OIDC
+      summary: OIDC 授权请求（authorization_code + PKCE S256）
+      description: 未登录的浏览器请求（Accept 含 text/html）会 302 跳转至 /login?return_to=...，登录后自动回跳并签发授权码。
+      parameters:
+      - name: client_id
+        in: query
+        required: true
+        schema:
+          type: string
+          example: demo-dev
+      - name: redirect_uri
+        in: query
+        required: true
+        schema:
+          type: string
+          example: http://127.0.0.1:3000/demo-app
+      - name: response_type
+        in: query
+        required: true
+        schema:
+          type: string
+          enum:
+          - code
+      - name: scope
+        in: query
+        required: false
+        schema:
+          type: string
+          example: openid profile
+      - name: state
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: code_challenge
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: code_challenge_method
+        in: query
+        required: true
+        schema:
+          type: string
+          enum:
+          - S256
+      security:
+      - bearerAuth: []
+      - {}
+      responses:
+        '302':
+          description: 重定向至 redirect_uri 并携带 code/state；或未登录时重定向到 /login
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: API 调用未登录返回 LOGIN_REQUIRED（非浏览器 Accept）
+  /oauth/token:
+    post:
+      tags:
+      - OIDC
+      summary: 授权码换令牌 / refresh_token 轮换刷新（JSON Body）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - grant_type
+              properties:
+                grant_type:
+                  type: string
+                  enum:
+                  - authorization_code
+                  - refresh_token
+                code:
+                  type: string
+                  description: authorization_code 模式必填
+                client_id:
+                  type: string
+                redirect_uri:
+                  type: string
+                code_verifier:
+                  type: string
+                refresh_token:
+                  type: string
+                  description: refresh_token 模式必填
+      responses:
+        '200':
+          description: 令牌响应（refresh 分支不返回 id_token）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token_type:
+                    type: string
+                    example: Bearer
+                  access_token:
+                    type: string
+                  id_token:
+                    type: string
+                  refresh_token:
+                    type: string
+                  expires_in:
+                    type: integer
+                    example: 3600
+                  scope:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /oauth/jwks:
+    get:
+      tags:
+      - OIDC
+      summary: 获取 RS256 验签公钥集（JWKS）
+      security: []
+      responses:
+        '200':
+          description: JWKS 对象
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  keys:
+                    type: array
+                    items:
+                      type: object
+  /oauth/userinfo:
+    get:
+      tags:
+      - OIDC
+      summary: 获取 OIDC UserInfo 身份断言
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: 用户身份断言，sub 为全局 user_id
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sub:
+                    type: string
+                  nickname:
+                    type: string
+                  identifier_masked:
+                    type: string
+                  locale:
+                    type: string
+  /oauth/revoke:
+    post:
+      tags:
+      - OIDC
+      summary: 吊销 access_token 或 refresh_token 记录
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - token
+              properties:
+                token:
+                  type: string
+      responses:
+        '200':
+          description: 吊销处理结果（统一成功结构）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revoked:
+                    type: boolean
+                    example: true
+  /open/apps:
+    get:
+      tags:
+      - Apps
+      summary: 查询应用列表（管理员全部 / 用户自有）
+      security:
+      - adminBearer: []
+      responses:
+        '200':
+          description: 应用数组
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/App'
+    post:
+      tags:
+      - Apps
+      summary: 创建应用并签发 DEV 凭证
+      security:
+      - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - name
+              - redirect_uris
+              properties:
+                name:
+                  type: string
+                  maxLength: 80
+                category:
+                  type: string
+                  default: BUSINESS
+                redirect_uris:
+                  type: array
+                  items:
+                    type: string
+                    pattern: ^https?://
+                allowed_scopes:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        '201':
+          description: 创建成功，含一次性明文 dev_client_secret
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/App'
+  /open/apps/{appId}:
+    parameters:
+    - $ref: '#/components/parameters/AppId'
+    get:
+      tags:
+      - Apps
+      summary: 查询应用详情（所有者或管理员）
+      security:
+      - adminBearer: []
+      responses:
+        '200':
+          description: 应用详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/App'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    patch:
+      tags:
+      - Apps
+      summary: 更新应用名称/回调白名单/scopes
+      security:
+      - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                redirect_uris:
+                  type: array
+                  items:
+                    type: string
+                allowed_scopes:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: 更新后的应用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/App'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /open/apps/{appId}/credentials/rotate:
+    post:
+      tags:
+      - Apps
+      summary: 轮换指定环境密钥（吊销旧凭证并签发新凭证）
+      parameters:
+      - $ref: '#/components/parameters/AppId'
+      security:
+      - adminBearer: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                env:
+                  type: string
+                  enum:
+                  - DEV
+                  - PROD
+                  default: DEV
+      responses:
+        '200':
+          description: 新凭证信息（仅 DEV 返回明文 client_secret）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  client_id:
+                    type: string
+                  client_secret:
+                    type: string
+                  env:
+                    type: string
+                  created_at:
+                    type: string
+  /open/apps/{appId}/submit-review:
+    post:
+      tags:
+      - Apps
+      summary: 提交应用接入审核（DRAFT/DEV -> REVIEW）
+      parameters:
+      - $ref: '#/components/parameters/AppId'
+      security:
+      - adminBearer: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: 状态已变为 REVIEW
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/App'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /open/apps/{appId}/review:
+    post:
+      tags:
+      - Apps
+      summary: 管理员审批应用接入（REVIEW -> ACTIVE / DEV）
+      parameters:
+      - $ref: '#/components/parameters/AppId'
+      security:
+      - adminBearer: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                approve:
+                  type: boolean
+                  default: true
+      responses:
+        '200':
+          description: 审批后的应用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/App'
+  /api/v1/membership-levels:
+    get:
+      tags:
+      - Membership
+      summary: 查询会员等级字典
+      security: []
+      responses:
+        '200':
+          description: 等级数组（FREE/MONTHLY/YEARLY/LIFETIME）
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MembershipLevel'
+  /api/v1/subscriptions/me:
+    get:
+      tags:
+      - Membership
+      summary: 查询我的当前有效订阅
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: 当前订阅与等级对象
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscription:
+                    $ref: '#/components/schemas/Subscription'
+                  level:
+                    $ref: '#/components/schemas/MembershipLevel'
+  /api/v1/subscriptions:
+    post:
+      tags:
+      - Membership
+      summary: 开通/续费/变更订阅（DEV 模拟支付入账）
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - level_code
+              properties:
+                level_code:
+                  type: string
+                  enum:
+                  - MONTHLY
+                  - YEARLY
+                  - LIFETIME
+                preview:
+                  type: boolean
+                  default: false
+      responses:
+        '200':
+          description: 订阅结果（preview=true 时仅返回预览）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscription:
+                    $ref: '#/components/schemas/Subscription'
+                  event_type:
+                    type: string
+                  order_ref:
+                    type: string
+                  preview:
+                    type: object
+  /api/v1/subscriptions/cancel:
+    post:
+      tags:
+      - Membership
+      summary: 取消订阅（立即失效或到期不续）
+      security:
+      - bearerAuth: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                immediately:
+                  type: boolean
+                  default: false
+      responses:
+        '200':
+          description: 取消结果，mode 为 IMMEDIATE 或 AT_PERIOD_END
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscription:
+                    $ref: '#/components/schemas/Subscription'
+                  mode:
+                    type: string
+                    enum:
+                    - IMMEDIATE
+                    - AT_PERIOD_END
+  /api/v1/subscriptions/simulate-expiry:
+    post:
+      tags:
+      - Membership
+      summary: DEV 调试：模拟当前定期订阅 N 天后到期
+      security:
+      - bearerAuth: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                days:
+                  type: number
+                  default: 7
+      responses:
+        '200':
+          description: 更新后的订阅
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscription:
+                    $ref: '#/components/schemas/Subscription'
+  /api/v1/webhooks/payment:
+    post:
+      tags:
+      - Membership
+      summary: 支付成功回调（验签 + event_id 幂等）
+      security:
+      - paymentSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - event_id
+              - order_ref
+              - user_id
+              - level_code
+              - status
+              properties:
+                event_id:
+                  type: string
+                order_ref:
+                  type: string
+                user_id:
+                  type: string
+                level_code:
+                  type: string
+                  enum:
+                  - MONTHLY
+                  - YEARLY
+                  - LIFETIME
+                status:
+                  type: string
+                  enum:
+                  - SUCCEEDED
+      responses:
+        '200':
+          description: 入账成功（重复回调返回 duplicate:true）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted:
+                    type: boolean
+                  duplicate:
+                    type: boolean
+                  event_type:
+                    type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/apps/{appId}/entitlements/me:
+    get:
+      tags:
+      - Entitlements
+      summary: 查询当前用户在指定应用的最终合并权益
+      parameters:
+      - $ref: '#/components/parameters/AppId'
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: 合并后的权益集
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResolvedEntitlements'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /open/apps/{appId}/entitlements:report:
+    post:
+      tags:
+      - Entitlements
+      summary: 开发阶段权益配置上报（仅 DEV、仅写 DRAFT、幂等）
+      parameters:
+      - $ref: '#/components/parameters/AppId'
+      security:
+      - appSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - report_id
+              - env
+              - schema_version
+              - entitlements
+              properties:
+                report_id:
+                  type: string
+                  description: 幂等上报 ID
+                env:
+                  type: string
+                  enum:
+                  - DEV
+                schema_version:
+                  type: string
+                  enum:
+                  - 1.0.0
+                submitted_by:
+                  type: string
+                entitlements:
+                  type: array
+                  maxItems: 200
+                  items:
+                    $ref: '#/components/schemas/ReportEntitlementItem'
+            example:
+              report_id: rep_dev_001
+              env: DEV
+              schema_version: 1.0.0
+              submitted_by: docs
+              entitlements:
+              - code: feature.ai_assistant
+                name: AI 助手
+                type: FEATURE_SWITCH
+                merge_policy: OVERRIDE
+                level_bindings:
+                  FREE: false
+                  MONTHLY: true
+                  YEARLY: true
+                  LIFETIME: true
+      responses:
+        '202':
+          description: 校验报告（ACCEPTED / PARTIAL_ACCEPTED / REJECTED）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntitlementReport'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 同 report_id 不同载荷 IDEMPOTENCY_CONFLICT
+  /open/apps/{appId}/entitlements/reports/{reportId}:
+    get:
+      tags:
+      - Entitlements
+      summary: 查询单条上报结果（应用签名）
+      parameters:
+      - $ref: '#/components/parameters/AppId'
+      - name: reportId
+        in: path
+        required: true
+        schema:
+          type: string
+      security:
+      - appSignature: []
+      responses:
+        '200':
+          description: 上报详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntitlementReport'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /open/apps/{appId}/entitlements/drafts/{draftId}/validate:
+    post:
+      tags:
+      - Entitlements
+      summary: 沙箱预校验草稿权益（不影响线上）
+      parameters:
+      - $ref: '#/components/parameters/AppId'
+      - name: draftId
+        in: path
+        required: true
+        schema:
+          type: string
+      security:
+      - appSignature: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                user_id:
+                  type: string
+                  default: usr_demo_0001
+      responses:
+        '200':
+          description: 沙箱合并后的权益预览
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ResolvedEntitlements'
+                - type: object
+                  properties:
+                    sandbox:
+                      type: boolean
+  /open/apps/{appId}/entitlements/drafts/{draftId}/submit-release:
+    post:
+      tags:
+      - Entitlements
+      summary: 提交权益草稿发布申请
+      parameters:
+      - $ref: '#/components/parameters/AppId'
+      - name: draftId
+        in: path
+        required: true
+        schema:
+          type: string
+      security:
+      - appSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - draft_version_id
+              properties:
+                draft_version_id:
+                  type: string
+      responses:
+        '202':
+          description: 已提交审核的发布申请
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntitlementRelease'
+  /open/entitlement-reports:
+    get:
+      tags:
+      - Entitlements
+      summary: 查询权益上报列表（管理员全部 / 用户自有应用）
+      security:
+      - adminBearer: []
+      responses:
+        '200':
+          description: 上报记录数组
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EntitlementReport'
+  /open/entitlement-releases:
+    get:
+      tags:
+      - Entitlements
+      summary: 查询发布申请列表（管理员）
+      security:
+      - adminBearer: []
+      responses:
+        '200':
+          description: 发布申请数组
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EntitlementRelease'
+  /open/entitlement-releases/{releaseId}/review:
+    post:
+      tags:
+      - Entitlements
+      summary: 管理员审批权益发布（批准后同步正式目录并生效）
+      parameters:
+      - name: releaseId
+        in: path
+        required: true
+        schema:
+          type: string
+      security:
+      - adminBearer: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                approve:
+                  type: boolean
+                  default: true
+      responses:
+        '200':
+          description: 处理后的发布申请（APPROVED / REJECTED）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntitlementRelease'
+  /api/v1/messages/send:
+    post:
+      tags:
+      - Messages
+      summary: 应用端代发消息（应用签名 + messages:send scope）
+      security:
+      - appSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - scene
+              - channel
+              properties:
+                scene:
+                  type: string
+                  example: APP_BUSINESS_NOTIFY
+                channel:
+                  type: string
+                  enum:
+                  - SMS
+                  - EMAIL
+                recipient:
+                  type: string
+                  example: demo@example.com
+                user_id:
+                  type: string
+                  description: 传入后会检查用户退订偏好与频控
+                params:
+                  type: object
+                  additionalProperties: {}
+                  description: 模板变量键值（字符串或数字），键须在模板白名单内
+                idempotency_key:
+                  type: string
+                  description: 幂等键（读取 body 字段）
+            example:
+              scene: SECURITY_ALERT
+              channel: EMAIL
+              recipient: security@example.com
+              params:
+                content: 您的账号在新设备登录
+              idempotency_key: sec_demo_001
+      responses:
+        '200':
+          description: 投递结果（status 可能为 DELIVERED 或 BLOCKED）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageRecord'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /api/v1/messages:
+    get:
+      tags:
+      - Messages
+      summary: 查询消息投递列表（管理员全量 / 用户本人）
+      security:
+      - bearerAuth: []
+      - adminBearer: []
+      responses:
+        '200':
+          description: 最近 100 条消息倒序
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MessageRecord'
+  /api/v1/messages/preferences:
+    get:
+      tags:
+      - Messages
+      summary: 查询当前用户消息偏好
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: 偏好记录数组
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MessagePreference'
+    patch:
+      tags:
+      - Messages
+      summary: 更新消息偏好（必要通知不可退订）
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - scene
+              - channel
+              - subscribed
+              properties:
+                scene:
+                  type: string
+                channel:
+                  type: string
+                  enum:
+                  - SMS
+                  - EMAIL
+                subscribed:
+                  type: boolean
+      responses:
+        '200':
+          description: 更新后的偏好数组
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MessagePreference'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/messages/scan-expirations:
+    post:
+      tags:
+      - Messages
+      summary: 手动触发订阅到期提醒窗口扫描（管理员）
+      security:
+      - adminBearer: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: 本次新发送提醒数量
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  scanned:
+                    type: boolean
+                  sent:
+                    type: integer
+  /api/v1/messages/{messageId}:
+    get:
+      tags:
+      - Messages
+      summary: 查询单条消息详情（本人或管理员）
+      parameters:
+      - name: messageId
+        in: path
+        required: true
+        schema:
+          type: string
+      security:
+      - bearerAuth: []
+      - adminBearer: []
+      responses:
+        '200':
+          description: 消息详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageRecord'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/summary:
+    get:
+      tags:
+      - System
+      summary: 平台运行总览统计（管理员）
+      security:
+      - adminBearer: []
+      responses:
+        '200':
+          description: 汇总统计与最近动态
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/events:
+    get:
+      tags:
+      - System
+      summary: 查询最近 100 条领域事件（管理员）
+      security:
+      - adminBearer: []
+      responses:
+        '200':
+          description: 领域事件数组
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DomainEvent'
+  /api/v1/audit-logs:
+    get:
+      tags:
+      - System
+      summary: 查询最近 100 条审计日志（管理员）
+      security:
+      - adminBearer: []
+      responses:
+        '200':
+          description: 审计日志数组
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AuditLog'
+  /api/admin/auth/login:
+    post:
+      tags:
+      - Admin
+      summary: 后台管理员登录
+      security: &id002 []
+      description: 仅校验 admins 表，签发 realm=ADMIN JWT 并登记服务端会话。普通用户账号无法登录。
+      responses:
+        '200':
+          description: 成功
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - login_name
+              - password
+              properties:
+                login_name:
+                  type: string
+                  example: admin
+                password:
+                  type: string
+                  example: Admin@2026
+  /api/admin/auth/me:
+    get:
+      tags:
+      - Admin
+      summary: 获取当前管理员信息
+      security: &id001
+      - adminBearer: []
+      description: 返回 admin_id（后台管理 ID）、role 等
+      responses:
+        '200':
+          description: 成功
+  /api/admin/auth/logout:
+    post:
+      tags:
+      - Admin
+      summary: 退出后台登录
+      security: *id001
+      description: 吊销服务端 admin_sessions 会话
+      responses:
+        '200':
+          description: 成功
+  /api/admin/admins:
+    get:
+      tags:
+      - Admin
+      summary: 查询后台管理员目录
+      security: *id001
+      description: 供绑定应用 owner_admin_id 选择
+      responses:
+        '200':
+          description: 成功
+    post:
+      tags:
+      - Admin
+      summary: 创建后台管理员（仅 SUPER_ADMIN）
+      security: *id001
+      description: ''
+      responses:
+        '201':
+          description: 成功
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - login_name
+              - password
+              properties:
+                login_name:
+                  type: string
+                password:
+                  type: string
+                display_name:
+                  type: string
+                role:
+                  type: string
+                  enum:
+                  - SUPER_ADMIN
+                  - APP_ADMIN
+  /api/admin/users:
+    get:
+      tags:
+      - Admin
+      summary: 查看前台普通用户及各应用会员
+      security: *id001
+      description: users 表普通用户及其 app_memberships
+      responses:
+        '200':
+          description: 成功
+  /api/admin/apps:
+    get:
+      tags:
+      - Admin
+      summary: 后台应用列表（按绑定范围过滤）
+      security: *id001
+      description: 超管见全部，普通管理员仅见绑定自己的应用
+      responses:
+        '200':
+          description: 成功
+    post:
+      tags:
+      - Admin
+      summary: 创建应用（自动生成 11 位 ID + 绑定后台管理 ID）
+      security: *id001
+      description: 自动生成唯一 11 位数字 app_id，绑定 owner_admin_id，初始化默认权益矩阵。
+      responses:
+        '201':
+          description: 成功
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - name
+              - redirect_uris
+              properties:
+                name:
+                  type: string
+                category:
+                  type: string
+                redirect_uris:
+                  type: array
+                  items:
+                    type: string
+                allowed_scopes:
+                  type: array
+                  items:
+                    type: string
+                owner_admin_id:
+                  type: string
+                  description: 绑定的后台管理 ID（AdminAccount.admin_id），普通管理员只能绑定自己
+                default_level_code:
+                  type: string
+                  enum:
+                  - FREE
+                  - MONTHLY
+                  - YEARLY
+                  - LIFETIME
+                  description: 兼容保留字段，恒为 FREE：应用 ID 不绑定会员等级，新用户加入应用初始身份固定为免费用户
+  /api/admin/apps/{appId}:
+    get:
+      tags:
+      - Admin
+      summary: 获取应用详情（需绑定权限）
+      security: *id001
+      description: ''
+      responses:
+        '200':
+          description: 成功
+      parameters:
+      - name: appId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: 11 位数字应用 ID
+    patch:
+      tags:
+      - Admin
+      summary: 更新应用配置/默认分配等级
+      security: *id001
+      description: 可修改回调、scopes、名称（default_level_code 恒为 FREE 不可改）（owner_admin_id
+        仅超管可改）
+      responses:
+        '200':
+          description: 成功
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                default_level_code:
+                  type: string
+                  enum:
+                  - FREE
+                  - MONTHLY
+                  - YEARLY
+                  - LIFETIME
+                  description: 兼容保留字段，恒为 FREE：应用 ID 不绑定会员等级，新用户加入应用初始身份固定为免费用户
+                name:
+                  type: string
+                redirect_uris:
+                  type: array
+                  items:
+                    type: string
+                owner_admin_id:
+                  type: string
+      parameters:
+      - name: appId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: 11 位数字应用 ID
+  /api/admin/apps/{appId}/bind-admin:
+    post:
+      tags:
+      - Admin
+      summary: 改绑应用的后台管理 ID（仅超管）
+      security: *id001
+      description: ''
+      responses:
+        '200':
+          description: 成功
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - owner_admin_id
+              properties:
+                owner_admin_id:
+                  type: string
+                manager_admin_ids:
+                  type: array
+                  items:
+                    type: string
+      parameters:
+      - name: appId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: 11 位数字应用 ID
+  /api/admin/apps/{appId}/submit-review:
+    post:
+      tags:
+      - Admin
+      summary: 提交应用接入审核
+      security: *id001
+      description: ''
+      responses:
+        '200':
+          description: 成功
+      parameters:
+      - name: appId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: 11 位数字应用 ID
+  /api/admin/apps/{appId}/review:
+    post:
+      tags:
+      - Admin
+      summary: 审批应用接入
+      security: *id001
+      description: ''
+      responses:
+        '200':
+          description: 成功
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                approve:
+                  type: boolean
+      parameters:
+      - name: appId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: 11 位数字应用 ID
+  /api/admin/apps/{appId}/credentials/rotate:
+    post:
+      tags:
+      - Admin
+      summary: 轮换应用环境密钥
+      security: *id001
+      description: ''
+      responses:
+        '200':
+          description: 成功
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                env:
+                  type: string
+                  enum:
+                  - DEV
+                  - PROD
+      parameters:
+      - name: appId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: 11 位数字应用 ID
+  /api/admin/apps/{appId}/entitlement-matrix:
+    get:
+      tags:
+      - Admin
+      summary: 应用「等级 × 权益项」矩阵
+      security: *id001
+      description: ''
+      responses:
+        '200':
+          description: 成功
+      parameters:
+      - name: appId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: 11 位数字应用 ID
+  /api/admin/apps/{appId}/users:
+    get:
+      tags:
+      - Admin
+      summary: 某应用已注册用户与会员等级列表
+      security: *id001
+      description: ''
+      responses:
+        '200':
+          description: 成功
+      parameters:
+      - name: appId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: 11 位数字应用 ID
+  /api/admin/apps/{appId}/users/{userId}/assign-level:
+    post:
+      tags:
+      - Admin
+      summary: 为某用户在某应用内分配会员等级
+      security: *id001
+      description: 只影响该应用作用域的订阅，不影响平台通用或其他应用
+      responses:
+        '200':
+          description: 成功
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - level_code
+              properties:
+                level_code:
+                  type: string
+                  enum:
+                  - FREE
+                  - MONTHLY
+                  - YEARLY
+                  - LIFETIME
+      parameters:
+      - name: appId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: 11 位数字应用 ID
+      - name: userId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: 前台用户 ID
+  /api/admin/apps/{appId}/users/{userId}/entitlements:
+    get:
+      tags:
+      - Admin
+      summary: 查看指定用户在某应用的最终权益
+      security: *id001
+      description: ''
+      responses:
+        '200':
+          description: 成功
+      parameters:
+      - name: appId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: 11 位数字应用 ID
+      - name: userId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: 前台用户 ID
+  /api/v1/apps:
+    get:
+      tags:
+      - Apps
+      summary: 前台公开应用目录（11 位应用 ID）
+      security: *id002
+      description: 仅返回已激活应用的公开字段
+      responses:
+        '200':
+          description: 成功
+  /api/v1/apps/{appId}:
+    get:
+      tags:
+      - Apps
+      summary: 前台公开应用详情
+      security: *id002
+      description: ''
+      responses:
+        '200':
+          description: 成功
+      parameters:
+      - name: appId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: 11 位数字应用 ID
+  /api/v1/apps/{appId}/join:
+    post:
+      tags:
+      - Apps
+      summary: 前台用户注册加入应用（自动分配会员权益）
+      security: &id003
+      - bearerAuth: []
+      description: 幂等；首次纳入应用会员体系（初始免费用户 FREE）
+      responses:
+        '200':
+          description: 成功
+      parameters:
+      - name: appId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: 11 位数字应用 ID
+  /api/v1/my/apps:
+    get:
+      tags:
+      - Apps
+      summary: 查询当前用户已注册的应用及会员等级
+      security: *id003
+      description: ''
+      responses:
+        '200':
+          description: 成功
+  /open/apps/{appId}/users:register:
+    post:
+      tags:
+      - Apps
+      summary: 应用侧签名将用户纳入本应用会员体系
+      security:
+      - appSignature: []
+      description: 自动分配默认会员等级并返回最终权益
+      responses:
+        '200':
+          description: 成功
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - user_id
+              properties:
+                user_id:
+                  type: string
+      parameters:
+      - name: appId
+        in: path
+        required: true
+        schema:
+          type: string
+        description: 11 位数字应用 ID
+
+  /api/v1/license/plan:
+    get:
+      tags: [SiteLicense]
+      summary: 查询指定授权产品（默认混元博客 hyblog）VIP 套餐与模块权益目录
+      responses:
+        "200":
+          description: VIP 套餐与模块权益清单
+  /api/v1/licenses:
+    get:
+      tags: [SiteLicense]
+      summary: 查询我创建的授权应用列表
+      security:
+      - bearerAuth: []
+      responses:
+        "200":
+          description: 当前用户的授权应用与域名绑定列表
+    post:
+      tags: [SiteLicense]
+      summary: 普通用户创建授权应用（必填绑定域名/IP，与应用 ID 唯一绑定）
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [domain]
+              properties:
+                product_code: { type: string, default: "hyblog", example: "hyblog", description: 所属授权产品代号（hyblog 混元博客或其它上架产品） }
+                name: { type: string }
+                domain: { type: string, example: "blog.example.com" }
+      responses:
+        "201":
+          description: 创建成功，返回 11 位 app_id 与 LIC 授权码
+        "409":
+          description: 该域名/IP 已绑定唯一应用 ID
+  /api/v1/licenses/{authId}/revoke:
+    post:
+      tags: [SiteLicense]
+      summary: 注销/解绑我的授权应用
+      security:
+      - bearerAuth: []
+      parameters:
+      - { name: authId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: 已注销并释放域名绑定
+  /api/v1/licenses/{authId}/upgrade-vip:
+    post:
+      tags: [SiteLicense]
+      summary: 为授权应用开通 99 元 VIP（解锁全部模块）
+      security:
+      - bearerAuth: []
+      parameters:
+      - { name: authId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: 开通成功，返回最新权益与模块状态
+  /api/v1/site-license/activate:
+    post:
+      tags: [SiteLicense]
+      summary: 博客站点使用授权码激活绑定并获取 RS256 授权令牌
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [license_key, domain]
+              properties:
+                license_key: { type: string }
+                product_code: { type: string, example: "hyblog", description: 可选；传入时必须与授权码所属项目一致 }
+                app_id: { type: string }
+                domain: { type: string }
+                machine_id: { type: string }
+                site_version: { type: string }
+      responses:
+        "200":
+          description: 签发站点授权 JWT 与 JWK
+        "403":
+          description: 域名不匹配或授权无效/已注销
+  /api/v1/site-license/verify:
+    post:
+      tags: [SiteLicense]
+      summary: 博客站点心跳核验授权与同步最新会员模块权益
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [license_key, domain]
+              properties:
+                license_key: { type: string }
+                domain: { type: string }
+      responses:
+        "200":
+          description: 返回最新签名授权令牌
+        "403":
+          description: 授权被吊销或域名不一致
+  /api/v1/site-license/deactivate:
+    post:
+      tags: [SiteLicense]
+      summary: 博客站点解除本机绑定
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [license_key, domain]
+              properties:
+                license_key: { type: string }
+                domain: { type: string }
+      responses:
+        "200":
+          description: 解绑记录成功
+  /open/apps/{appId}/license-entitlements/sync:
+    post:
+      tags: [SiteLicense]
+      summary: 应用签名同步模块权益目录到用户中心
+      security:
+      - appSignature: []
+      parameters:
+      - { name: appId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: 模块权益同步成功
+
+  /api/v1/license/products:
+    get:
+      tags: [SiteLicense]
+      summary: 获取已上架的授权产品列表（前台「授权程序选择」数据源）
+      responses:
+        "200":
+          description: 已上架产品列表（含各产品套餐与模块定义）
+  /api/admin/license-products:
+    get:
+      tags: [SiteLicense]
+      summary: 后台查询全部授权产品（含已下架）
+      security:
+      - adminBearer: []
+      responses:
+        "200":
+          description: 全部授权产品列表与授权统计
+    post:
+      tags: [SiteLicense]
+      summary: 后台新增授权产品（仅 SUPER_ADMIN，保存后自动进入前台授权程序选择）
+      security:
+      - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [product_code, name, price]
+              properties:
+                product_code: { type: string, example: "forumpro" }
+                name: { type: string, example: "混元论坛" }
+                en_name: { type: string }
+                price: { type: number, example: 99 }
+                currency: { type: string, example: "CNY" }
+                enabled: { type: boolean }
+                modules:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      key: { type: string }
+                      name: { type: string }
+      responses:
+        "201":
+          description: 创建成功
+  /api/admin/license-products/{productCode}:
+    patch:
+      tags: [SiteLicense]
+      summary: 后台编辑/上下架授权产品（仅 SUPER_ADMIN）
+      security:
+      - adminBearer: []
+      parameters:
+      - { name: productCode, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                price: { type: number }
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: 更新成功
+  /api/v1/payments/channels:
+    get:
+      tags: [Payment]
+      summary: 前台查询当前可用支付通道（支付宝当面付 / PayPal / Stripe Checkout）与币种价格
+      security:
+      - bearerAuth: []
+      responses:
+        "200":
+          description: 通道列表（可用标记、币种价格、DEV 模拟支付是否开放）
+  /api/v1/licenses/{authId}/checkout:
+    post:
+      tags: [Payment]
+      summary: 为指定授权应用创建支付订单并发起三方预下单（收银台入口）
+      security:
+      - bearerAuth: []
+      parameters:
+      - { name: authId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel]
+              properties:
+                channel: { type: string, enum: [ALIPAY_F2F, PAYPAL, STRIPE_CHECKOUT, DEV_SIM] }
+      responses:
+        "200":
+          description: 返回 QR_CODE（含支付宝二维码串）或 REDIRECT（含跳转 URL）或 DEV_SIM 支付结果
+  /api/v1/payments/orders:
+    get:
+      tags: [Payment]
+      summary: 查询我的支付订单列表（支持按 product 过滤）
+      security:
+      - bearerAuth: []
+      responses:
+        "200":
+          description: 当前用户的支付订单列表
+  /api/v1/payments/orders/{outTradeNo}:
+    get:
+      tags: [Payment]
+      summary: 查询单笔支付订单详情
+      security:
+      - bearerAuth: []
+      parameters:
+      - { name: outTradeNo, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: 订单详情
+  /api/v1/payments/orders/{outTradeNo}/sync:
+    post:
+      tags: [Payment]
+      summary: 主动向第三方支付网关查单/确认回跳并同步入账（支付宝 query / PayPal capture / Stripe session get）
+      security:
+      - bearerAuth: []
+      parameters:
+      - { name: outTradeNo, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                session_id: { type: string }
+                paypal_order_id: { type: string }
+      responses:
+        "200":
+          description: 同步后的最新订单状态（paid 表示已到账）
+  /api/v1/payments/notify/alipay:
+    post:
+      tags: [Payment]
+      summary: 支付宝当面付异步通知回调（application/x-www-form-urlencoded，RSA2 验签，返回纯文本 success/fail）
+      responses:
+        "200":
+          description: success 或 fail
+  /api/v1/payments/notify/paypal:
+    post:
+      tags: [Payment]
+      summary: PayPal Webhook 回调（通过 verify-webhook-signature 官方接口验签后处理 PAYMENT.CAPTURE.COMPLETED）
+      responses:
+        "200":
+          description: 已受理
+  /api/v1/payments/notify/stripe:
+    post:
+      tags: [Payment]
+      summary: Stripe Webhook 回调（校验 Stripe-Signature t/v1 HMAC-SHA256 与 5 分钟防重放）
+      responses:
+        "200":
+          description: 已受理
+  /api/admin/payments/config:
+    get:
+      tags: [Payment]
+      summary: 后台查看支付通道配置（密钥脱敏，仅 SUPER_ADMIN）
+      security:
+      - adminBearer: []
+      responses:
+        "200":
+          description: 脱敏后的三通道配置与生效回调地址
+    patch:
+      tags: [Payment]
+      summary: 后台保存支付宝/PayPal/Stripe 配置（密钥留空保持不变，仅 SUPER_ADMIN）
+      security:
+      - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                public_base_url: { type: string }
+                dev_sim_enabled: { type: boolean }
+                alipay_f2f: { type: object }
+                paypal: { type: object }
+                stripe_checkout: { type: object }
+      responses:
+        "200":
+          description: 保存成功
+  /api/admin/payments/test-connection:
+    post:
+      tags: [Payment]
+      summary: 后台测试指定支付通道连接与密钥有效性（仅 SUPER_ADMIN）
+      security:
+      - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel]
+              properties:
+                channel: { type: string, enum: [ALIPAY_F2F, PAYPAL, STRIPE_CHECKOUT] }
+      responses:
+        "200":
+          description: 测试结果（ok 与 message）
+  /api/admin/payments/orders:
+    get:
+      tags: [Payment]
+      summary: 后台查看全站支付订单（支持 status 与 channel 过滤，仅 SUPER_ADMIN）
+      security:
+      - adminBearer: []
+      responses:
+        "200":
+          description: 支付订单列表
+  /api/admin/payments/orders/{outTradeNo}/close:
+    post:
+      tags: [Payment]
+      summary: 后台关闭待支付订单（仅 SUPER_ADMIN）
+      security:
+      - adminBearer: []
+      parameters:
+      - { name: outTradeNo, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: 已关闭
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 前台普通用户令牌（realm=USER）
+    adminBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 后台管理员令牌（realm=ADMIN，aud=user-center-admin，由 /api/admin/auth/login
+        签发）
+    paymentSignature:
+      type: apiKey
+      in: header
+      name: X-Payment-Signature
+      description: hex(SHA256(rawBody + ":" + paymentSecret))
+    appSignature:
+      type: apiKey
+      in: header
+      name: X-Client-Id
+      description: 应用签名四元组之一；还须同时携带 X-Timestamp(毫秒)、X-Nonce、X-Signature(HMAC-SHA256
+        hex)
+  parameters:
+    AppId:
+      name: appId
+      in: path
+      required: true
+      description: 应用 ID（须与凭证归属一致）
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: 参数校验失败或业务规则不满足
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: 未认证、凭证无效或签名错误
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: 已认证但越权或环境/scope 不允许
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: 资源不存在
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    RateLimited:
+      description: 触发频控或账号临时锁定
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UserExists:
+      description: 标识已被注册
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              example: INVALID_CODE
+            message:
+              type: string
+            details:
+              type: object
+              nullable: true
+    TokenPair:
+      type: object
+      properties:
+        user_id:
+          type: string
+        identifier_masked:
+          type: string
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        expires_in:
+          type: integer
+          example: 3600
+    UserMe:
+      type: object
+      properties:
+        user_id:
+          type: string
+        identifier_masked:
+          type: string
+        identifier_type:
+          type: string
+          enum:
+          - PHONE
+          - EMAIL
+        status:
+          type: string
+        nickname:
+          type: string
+        registered_at:
+          type: string
+        membership:
+          type: object
+          properties:
+            level_code:
+              type: string
+            level_name:
+              type: string
+            expires_at:
+              type: string
+              nullable: true
+            status:
+              type: string
+    App:
+      type: object
+      properties:
+        app_id:
+          type: string
+        name:
+          type: string
+        owner_user_id:
+          type: string
+        category:
+          type: string
+        status:
+          type: string
+          enum:
+          - DRAFT
+          - DEV
+          - REVIEW
+          - ACTIVE
+          - SUSPENDED
+          - ARCHIVED
+        redirect_uris:
+          type: array
+          items:
+            type: string
+        allowed_scopes:
+          type: array
+          items:
+            type: string
+        created_at:
+          type: string
+        dev_client_id:
+          type: string
+          description: 仅创建响应返回
+        dev_client_secret:
+          type: string
+          description: 仅创建响应返回
+        credentials:
+          type: array
+          items:
+            type: object
+    MembershipLevel:
+      type: object
+      properties:
+        code:
+          type: string
+          enum:
+          - FREE
+          - MONTHLY
+          - YEARLY
+          - LIFETIME
+        name:
+          type: string
+        priority:
+          type: integer
+        duration_unit:
+          type: string
+          enum:
+          - DAY
+          - MONTH
+          - YEAR
+          - NONE
+        duration_value:
+          type: integer
+        is_lifetime:
+          type: boolean
+        is_purchasable:
+          type: boolean
+        is_auto_renewable:
+          type: boolean
+    Subscription:
+      type: object
+      properties:
+        subscription_id:
+          type: string
+        user_id:
+          type: string
+        level_code:
+          type: string
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - GRACE
+          - EXPIRED
+          - CANCELLED
+          - REFUNDED
+          - FROZEN
+        started_at:
+          type: string
+        expires_at:
+          type: string
+          nullable: true
+        auto_renew:
+          type: boolean
+        order_ref:
+          type: string
+        source_app_id:
+          type: string
+    ReportEntitlementItem:
+      type: object
+      required:
+      - code
+      - type
+      - level_bindings
+      properties:
+        code:
+          type: string
+          pattern: ^[a-z][a-z0-9_.]{2,63}$
+        name:
+          type: string
+        description:
+          type: string
+        type:
+          type: string
+          enum:
+          - FEATURE_SWITCH
+          - QUOTA
+          - DURATION
+          - DISCOUNT
+          - CUSTOM_ATTRIBUTE
+        unit:
+          type: string
+        merge_policy:
+          type: string
+          enum:
+          - OVERRIDE
+          - ADDITIVE
+          - MAX
+        rule_expression:
+          type: string
+        level_bindings:
+          type: object
+          additionalProperties: true
+          example:
+            FREE: false
+            MONTHLY: true
+            YEARLY: true
+            LIFETIME: true
+    EntitlementReport:
+      type: object
+      properties:
+        report_id:
+          type: string
+        app_id:
+          type: string
+        env:
+          type: string
+        schema_version:
+          type: string
+        payload_hash:
+          type: string
+        validation_status:
+          type: string
+          enum:
+          - ACCEPTED
+          - PARTIAL_ACCEPTED
+          - REJECTED
+        accepted_count:
+          type: integer
+        rejected:
+          type: array
+          items:
+            type: object
+            properties:
+              index:
+                type: integer
+              code:
+                type: string
+                nullable: true
+              field:
+                type: string
+              reason_code:
+                type: string
+              message:
+                type: string
+        draft_version_id:
+          type: string
+          nullable: true
+        submitted_by:
+          type: string
+        submitted_at:
+          type: string
+        idempotent_hit:
+          type: boolean
+    EntitlementRelease:
+      type: object
+      properties:
+        release_id:
+          type: string
+        app_id:
+          type: string
+        draft_version_id:
+          type: string
+        reviewer_id:
+          type: string
+        release_status:
+          type: string
+          enum:
+          - PENDING
+          - APPROVED
+          - REJECTED
+        target_env:
+          type: string
+        created_at:
+          type: string
+        released_at:
+          type: string
+          nullable: true
+    ResolvedEntitlements:
+      type: object
+      properties:
+        user_id:
+          type: string
+        app_id:
+          type: string
+        level_code:
+          type: string
+        level_name:
+          type: string
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              code:
+                type: string
+              name:
+                type: string
+              type:
+                type: string
+              unit:
+                type: string
+                nullable: true
+              value:
+                oneOf:
+                - type: boolean
+                - type: number
+                - type: string
+              source:
+                type: string
+    MessageRecord:
+      type: object
+      properties:
+        message_id:
+          type: string
+        user_id:
+          type: string
+          nullable: true
+        app_id:
+          type: string
+        scene:
+          type: string
+        channel:
+          type: string
+          enum:
+          - SMS
+          - EMAIL
+        template_code:
+          type: string
+        recipient_masked:
+          type: string
+        idempotency_key:
+          type: string
+        content:
+          type: string
+        status:
+          type: string
+          enum:
+          - QUEUED
+          - DELIVERED
+          - FAILED
+          - BLOCKED
+        provider_ref:
+          type: string
+        failure_reason:
+          type: string
+          nullable: true
+        retry_count:
+          type: integer
+        sent_at:
+          type: string
+        delivered_at:
+          type: string
+          nullable: true
+    MessagePreference:
+      type: object
+      properties:
+        user_id:
+          type: string
+        scene:
+          type: string
+        channel:
+          type: string
+          enum:
+          - SMS
+          - EMAIL
+        subscribed:
+          type: boolean
+        category:
+          type: string
+          enum:
+          - NECESSARY
+          - MARKETING
+        updated_at:
+          type: string
+    DomainEvent:
+      type: object
+      properties:
+        event_id:
+          type: string
+        event_type:
+          type: string
+        occurred_at:
+          type: string
+        schema_version:
+          type: string
+        trace_id:
+          type: string
+        app_id:
+          type: string
+          nullable: true
+        user_id:
+          type: string
+          nullable: true
+        payload:
+          type: object
+    AuditLog:
+      type: object
+      properties:
+        id:
+          type: string
+        actor_type:
+          type: string
+          enum:
+          - USER
+          - APP
+          - ADMIN
+          - SYSTEM
+          - PROVIDER
+        actor_id:
+          type: string
+        action:
+          type: string
+        target_type:
+          type: string
+        target_id:
+          type: string
+        app_id:
+          type: string
+        trace_id:
+          type: string
+        detail:
+          type: object
+        created_at:
+          type: string
