@@ -1,0 +1,11 @@
+{
+  "name": "hyuser",
+  "version": "1.1.1",
+  "php_min": "8.1.0",
+  "released_at": "2026-12-27",
+  "commit": "",
+  "edition": "encrypted",
+  "repo": "Tao9208/hyuser",
+  "php_target": "8.1",
+  "magic_prefix_hex": "06a53ae9fa9e6e762cdbe7bd"
+}
