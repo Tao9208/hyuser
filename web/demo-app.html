@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>示例业务应用 · OIDC 接入演示</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo">APP</span><div><div class="brand-title">示例业务应用</div><div class="brand-sub">OIDC 授权码 + PKCE · 权益查询 · 应用代发消息</div></div></div>
+    <div class="topbar-right"><a class="link-btn" href="/">← 返回用户中心</a></div>
+  </header>
+  <main class="content" style="max-width: 920px">
+    <div id="toast" class="toast hidden"></div>
+    <div class="page-head"><div><h1>接入应用 SSO 演示</h1><p class="sub">本应用不接触用户密码，仅通过用户中心签发令牌与权益计算结果建立会话</p></div></div>
+    <div id="result" class="card">正在初始化…</div>
+    <div class="card"><h2>接入契约说明</h2>
+      <table><tbody>
+        <tr><th>client_id (DEV)</th><td><code>demo-dev</code></td></tr>
+        <tr><th>redirect_uri</th><td><code>http://127.0.0.1:3000/demo-app</code></td></tr>
+        <tr><th>授权流程</th><td>OIDC authorization_code + PKCE(S256) + state</td></tr>
+        <tr><th>身份来源</th><td>ID Token 中 <code>sub = user_id</code>，公钥来自 <code>/oauth/jwks</code></td></tr>
+        <tr><th>应用 ID（11 位）</th><td><code>10000000001</code>（SSO 首次登录自动注册并分配该应用会员与权益）</td></tr>
+        <tr><th>权益来源</th><td><code>GET /api/v1/apps/10000000001/entitlements/me</code></td></tr>
+      </tbody></table>
+    </div>
+  </main>
+  <script>
+    const CLIENT_ID = 'demo-dev';
+    const REDIRECT_URI = 'http://127.0.0.1:3000/demo-app';
+    const SECRET = 'uc-demo-dev-secret-2026';
+    const box = document.getElementById('result');
+    function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+    function toast(m, err) { const t = document.getElementById('toast'); t.textContent = m; t.className = 'toast' + (err ? ' error' : ''); setTimeout(() => t.classList.add('hidden'), 5000); }
+    function randomString() { return Array.from(crypto.getRandomValues(new Uint8Array(24))).map(b => b.toString(16).padStart(2, '0')).join(''); }
+    function base64url(buf) { return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+    async function sha256Hex(text) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)); return Array.from(new Uint8Array(b)).map(x => x.toString(16).padStart(2, '0')).join(''); }
+    async function hmacHex(secret, text) { const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']); return Array.from(new Uint8Array(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(text)))).map(x => x.toString(16).padStart(2, '0')).join(''); }
+
+    async function startLogin() {
+      const verifier = randomString();
+      const state = randomString();
+      const challenge = base64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+      sessionStorage.setItem('pkce_verifier', verifier);
+      sessionStorage.setItem('oauth_state', state);
+      const url = new URL('/oauth/authorize', location.origin);
+      url.searchParams.set('client_id', CLIENT_ID);
+      url.searchParams.set('redirect_uri', REDIRECT_URI);
+      url.searchParams.set('response_type', 'code');
+      url.searchParams.set('scope', 'openid profile entitlements:read');
+      url.searchParams.set('state', state);
+      url.searchParams.set('code_challenge', challenge);
+      url.searchParams.set('code_challenge_method', 'S256');
+      location.href = url.toString();
+    }
+
+    async function exchangeCode(code, state) {
+      if (state !== sessionStorage.getItem('oauth_state')) throw new Error('state 校验失败');
+      const res = await fetch('/oauth/token', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ grant_type: 'authorization_code', code, client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, code_verifier: sessionStorage.getItem('pkce_verifier') })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error?.message || '换令牌失败');
+      sessionStorage.setItem('app_access_token', data.access_token);
+      history.replaceState({}, '', '/demo-app');
+      await renderLoggedIn(data);
+    }
+
+    async function renderLoggedIn(tokens) {
+      const headers = { Authorization: 'Bearer ' + sessionStorage.getItem('app_access_token') };
+      const [user, entitlements] = await Promise.all([
+        fetch('/oauth/userinfo', { headers }).then(r => r.json()),
+        fetch('/api/v1/apps/10000000001/entitlements/me', { headers }).then(r => r.json())
+      ]);
+      box.innerHTML = `
+        <div class="form-inline" style="justify-content:space-between"><h2>已通过 SSO 登录</h2><button class="btn btn-ghost btn-sm" onclick="sessionStorage.clear();location.href='/demo-app'">退出</button></div>
+        <div class="grid grid-2" style="margin-top:10px">
+          <div><h3>身份断言 (userinfo)</h3><pre>${esc(JSON.stringify(user, null, 2))}</pre></div>
+          <div><h3>本应用会员与最终权益（自动分配）</h3><p class="hint" style="margin-bottom:6px">当前应用内会员等级：<strong>${esc(entitlements.level_name || entitlements.level_code)}</strong>（${esc(entitlements.level_code)}） · 应用 ID：10000000001</p><table><thead><tr><th>权益</th><th>值</th><th>来源</th></tr></thead><tbody>
+            ${(entitlements.items || []).map(i => `<tr><td><code>${esc(i.code)}</code></td><td><strong>${esc(i.value)}</strong> ${esc(i.unit || '')}</td><td>${esc(i.source)}</td></tr>`).join('')}
+          </tbody></table></div>
+        </div>
+        <div class="form-inline" style="margin-top:14px">
+          <button class="btn" onclick="sendAppMessage()">测试应用端代发消息（经统一网关）</button>
+          <a class="link-btn" href="/">回到用户中心查看 Outbox →</a>
+        </div>
+        <h3 style="margin-top:16px">令牌</h3><pre>${esc(JSON.stringify(tokens, null, 2))}</pre>`;
+    }
+
+    async function sendAppMessage() {
+      try {
+        const path = '/api/v1/messages/send';
+        const body = { scene: 'APP_BUSINESS_NOTIFY', channel: 'EMAIL', recipient: 'demo@example.com', params: { app_name: '示例业务应用', content: '这是一条由应用端通过统一消息网关代发的业务通知。' } };
+        const bodyText = JSON.stringify(body);
+        const timestamp = String(Date.now());
+        const nonce = randomString();
+        const signature = await hmacHex(SECRET, ['POST', path, timestamp, nonce, await sha256Hex(bodyText)].join('\n'));
+        const res = await fetch(path, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Client-Id': CLIENT_ID, 'X-Timestamp': timestamp, 'X-Nonce': nonce, 'X-Signature': signature },
+          body: bodyText
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error?.message || '发送失败');
+        toast('消息已由网关投递：' + d.message_id);
+      } catch (e) { toast(e.message, true); }
+    }
+
+    (async function init() {
+      const params = new URLSearchParams(location.search);
+      const code = params.get('code'), state = params.get('state');
+      if (code) {
+        try { await exchangeCode(code, state); }
+        catch (e) { box.innerHTML = `<h2>SSO 回调失败</h2><p>${esc(e.message)}</p><button class="btn" onclick="startLogin()">重新登录</button>`; }
+        return;
+      }
+      if (sessionStorage.getItem('app_access_token')) {
+        try { await renderLoggedIn({ access_token: sessionStorage.getItem('app_access_token') }); return; } catch {}
+      }
+      box.innerHTML = `<h2>尚未登录</h2><p class="hint">点击按钮跳转至用户中心完成认证，回调后通过 PKCE 校验换取令牌。</p><button class="btn" onclick="startLogin()">使用用户中心登录</button>`;
+    })();
+  </script>
+</body>
+</html>
