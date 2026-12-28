@@ -1,0 +1,28 @@
+Options -Indexes
+Options -MultiViews
+
+<IfModule mod_rewrite.c>
+RewriteEngine On
+RewriteBase /
+
+# 禁止访问敏感目录（含安装配置、源码、数据库结构、安装锁等）
+RewriteRule ^(config|src|database|storage|scripts|deploy|tests|beast-loader)(/|$) - [F,L,NC]
+RewriteRule (\.sql|\.lock|\.md|\.yml|\.yaml|\.log|\.ini)$ - [F,L,NC]
+RewriteRule (^|/)\.(?!well-known) - [F,L]
+
+# 仅放行根目录的 index.php 与 install.php 直执行，其余 .php 请求交给路由统一返回 404
+RewriteRule ^(index\.php|install\.php)$ - [L,NC]
+
+# 非 PHP 的真实静态文件直接返回
+RewriteCond %{REQUEST_FILENAME} -f
+RewriteCond %{REQUEST_FILENAME} !\.php$ [NC]
+RewriteRule ^ - [L]
+
+# 其余请求交给入口路由
+RewriteRule ^ index.php [L,QSA]
+</IfModule>
+
+<IfModule mod_headers.c>
+Header set X-Content-Type-Options "nosniff"
+Header set X-Frame-Options "SAMEORIGIN"
+</IfModule>
