@@ -1,0 +1,9 @@
+config/config.php
+storage/installed.lock
+storage/*
+tests/*
+**/.git
+**/.DS_Store
+*.md
+docker-compose*.yml
+deploy/nginx/baota-pseudo-static.conf
