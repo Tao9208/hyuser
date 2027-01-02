@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex" />
+  <title>登录 / 注册 · UserCenter 用户中心</title>
+  <link rel="stylesheet" href="/login.css" />
+</head>
+<body>
+  <div class="auth-shell">
+    <!-- 左侧品牌展示区 -->
+    <section class="brand-panel">
+      <div class="brand-grid"></div>
+      <div class="glow glow-a"></div>
+      <div class="glow glow-b"></div>
+      <div class="glow glow-c"></div>
+
+      <div class="brand-top">
+        <a class="brand-mark" href="/">
+          <span class="mark-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 20.5 7v10L12 21.5 3.5 17V7L12 2.5Z"/><path d="m8.5 12.2 2.4 2.4 4.8-5"/></svg>
+          </span>
+          <span>
+            <strong>UserCenter</strong>
+            <small>IDENTITY CLOUD</small>
+          </span>
+        </a>
+        <span class="brand-env-badge"><i></i>企业级身份云服务</span>
+      </div>
+
+      <div class="brand-hero">
+        <div class="eyebrow">UNIFIED IDENTITY &amp; MEMBERSHIP PLATFORM</div>
+        <h1>一个账号，<br/>畅行每一个应用。</h1>
+        <p class="hero-desc">以统一身份连接应用生态。你的会员等级与专属权益在每个应用中独立成长，安全与体验始终在线。</p>
+
+        <div class="showcase">
+          <div class="member-pass-card">
+            <div class="mpc-shine"></div>
+            <div class="mpc-top">
+              <span class="mpc-chip">MEMBERSHIP PASS</span>
+              <span class="mpc-logo">UC</span>
+            </div>
+            <div class="mpc-mid">
+              <div class="mpc-number">•••• &nbsp;•••• &nbsp;•••• &nbsp;2026</div>
+              <div class="mpc-holder">UNIFIED DIGITAL IDENTITY</div>
+            </div>
+            <div class="mpc-foot">
+              <div class="tier-pill t-free">FREE</div>
+              <div class="tier-pill t-month">MONTHLY</div>
+              <div class="tier-pill t-year">YEARLY</div>
+              <div class="tier-pill t-life">LIFETIME</div>
+            </div>
+          </div>
+          <div class="float-card card-session">
+            <span class="fc-avatar">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6 9 17l-5-5"/></svg>
+            </span>
+            <div><strong>单点登录已安全连接</strong><small>SSO · RS256 签名验证通过</small></div>
+          </div>
+          <div class="float-card card-levels">
+            <span class="mini-shield">✦</span>
+            <div><strong>跨应用身份独立隔离</strong><small>各应用会员互不干扰</small></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="brand-bottom">
+        <div class="metric"><b>RS256</b><span>非对称令牌签名</span></div>
+        <div class="metric"><b>4 档</b><span>灵活会员等级</span></div>
+        <div class="metric"><b>24 / 7</b><span>全天候安全防护</span></div>
+      </div>
+    </section>
+
+    <!-- 右侧登录/注册表单区 -->
+    <section class="form-panel">
+      <div class="mobile-topbar">
+        <span class="mobile-brand"><span class="mini-logo">UC</span> UserCenter</span>
+      </div>
+
+      <a class="api-docs-entry" href="/api-docs" target="_blank" rel="noopener" title="查看软件应用接入 API 文档">
+        <span class="api-ic" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5"/><path d="m16 7 5 5-5 5"/><path d="m13.5 4-3 16"/></svg>
+        </span>
+        <span>
+          <strong>API 对接文档</strong>
+          <small>软件应用接入指南</small>
+        </span>
+        <svg class="api-arrow" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+      </a>
+
+      <div class="form-box">
+        <div id="existing-session" class="existing-session hidden">
+          <div>当前已登录：<strong id="existing-name"></strong></div>
+          <a href="/" class="text-link">进入个人中心 →</a>
+        </div>
+
+        <div id="sso-banner" class="sso-banner hidden">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>
+          <span id="sso-banner-text">第三方应用正在请求登录，认证后将自动返回应用</span>
+        </div>
+
+        <div class="form-heading">
+          <h2 id="form-title">欢迎回来</h2>
+          <p id="form-subtitle">登录您的账号，继续畅享应用与会员服务</p>
+        </div>
+
+        <div class="primary-tabs" role="tablist" aria-label="登录或注册">
+          <button type="button" class="primary-tab active" data-top="login">账号登录</button>
+          <button type="button" class="primary-tab" data-top="register">新用户注册</button>
+        </div>
+
+        <div class="method-tabs" id="login-methods">
+          <button type="button" class="method-tab active" data-method="password">密码登录</button>
+          <button type="button" class="method-tab" data-method="code">验证码登录</button>
+        </div>
+
+        <div id="form-alert" class="form-alert hidden" role="alert"></div>
+        <div id="dev-code-banner" class="dev-code-banner hidden"></div>
+
+        <form id="auth-form" novalidate>
+          <div class="field-group">
+            <label for="f-target">手机号 / 邮箱</label>
+            <div class="input-wrap">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+              <input id="f-target" name="target" autocomplete="username" placeholder="请输入 11 位手机号或邮箱地址" value="" />
+            </div>
+          </div>
+
+          <!-- 验证码登录 / 注册 -->
+          <div id="code-fields" class="hidden">
+            <div id="channel-row" class="field-group">
+              <label>接收方式</label>
+              <div class="channel-switch">
+                <label class="radio-pill"><input type="radio" name="channel" value="SMS" checked /><span>短信验证码</span></label>
+                <label class="radio-pill"><input type="radio" name="channel" value="EMAIL" /><span>邮箱验证码</span></label>
+              </div>
+            </div>
+            <div class="field-group">
+              <label for="f-code">验证码</label>
+              <div class="code-row">
+                <div class="input-wrap">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+                  <input id="f-code" inputmode="numeric" maxlength="6" placeholder="请输入 6 位验证码" />
+                </div>
+                <button type="button" id="btn-send-code" class="btn-code">获取验证码</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 密码登录 / 注册 -->
+          <div id="password-fields" class="field-group">
+            <div class="label-row">
+              <label for="f-password" id="password-label">登录密码</label>
+              <span id="password-tip" class="label-hint">至少 8 位字符</span>
+            </div>
+            <div class="input-wrap">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="16" r="1"/><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+              <input id="f-password" type="password" autocomplete="current-password" placeholder="请输入登录密码" value="" />
+              <button type="button" class="eye-btn" aria-label="显示或隐藏密码" onclick="togglePassword()">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div id="nickname-field" class="field-group hidden">
+            <label for="f-nickname">昵称 <span class="label-optional">（选填）</span></label>
+            <div class="input-wrap">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+              <input id="f-nickname" maxlength="40" placeholder="给自己取一个好听的昵称" />
+            </div>
+          </div>
+
+          <div class="terms-row">
+            <label class="checkbox-label">
+              <input type="checkbox" id="f-agree" checked />
+              <span>我已阅读并同意 <a href="#" onclick="event.preventDefault();showPolicy('terms')">《用户服务协议》</a> 与 <a href="#" onclick="event.preventDefault();showPolicy('privacy')">《隐私政策》</a></span>
+            </label>
+          </div>
+
+          <button type="submit" id="btn-submit" class="btn-primary">登 录</button>
+        </form>
+
+        <div id="dev-quick-fill" class="dev-quick-fill hidden">
+          <span>演示体验账号 <code>13800000000</code></span>
+          <button type="button" onclick="fillDemoAccount()">一键填入</button>
+        </div>
+
+        <div class="form-copyright">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          安全加密传输 · RS256 令牌签名保护
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="/login.js"></script>
+</body>
+</html>
