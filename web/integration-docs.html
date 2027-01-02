@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="UserCenter 用户中心应用接入 API 文档：注册登录对接、权益对接、会员等级、费用信息与支付通道对接。" />
+  <title>API 对接文档 · UserCenter 用户中心</title>
+  <link rel="stylesheet" href="/integration-docs.css" />
+</head>
+<body>
+  <header class="top-bar">
+    <a class="top-brand" href="/">
+      <span class="top-logo">UC</span>
+      <span>
+        <strong>UserCenter · 应用接入文档</strong>
+        <small>API INTEGRATION GUIDE</small>
+      </span>
+    </a>
+    <nav class="top-actions" aria-label="文档操作">
+      <a class="top-link" href="/docs">完整接口与在线调试</a>
+      <a class="top-link" href="/openapi.yaml" target="_blank" rel="noopener">OpenAPI 3.0</a>
+      <a class="top-link top-link-primary" href="/login">返回登录</a>
+    </nav>
+  </header>
+
+  <main class="doc-shell">
+    <section class="hero">
+      <div class="hero-kicker">UNIFIED IDENTITY · MEMBERSHIP · ENTITLEMENT · PAYMENT</div>
+      <h1>软件应用接入 API 文档</h1>
+      <p class="hero-desc">面向第三方软件、网站与小程序的一站式对接指南：只需接入用户中心，即可拥有统一的注册登录、应用独立权益、会员等级体系，以及支付宝当面付 / PayPal / Stripe 正式支付通道，快速完成商业化闭环。</p>
+      <div class="hero-meta">
+        <div class="meta-chip"><span>Base URL</span><code id="doc-base-url">加载中…</code></div>
+        <div class="meta-chip"><span>认证方式</span>用户令牌 Bearer Token / 应用签名 HMAC-SHA256</div>
+        <div class="meta-chip"><span>数据格式</span>application/json · UTF-8</div>
+      </div>
+      <div class="module-cards" id="module-cards"></div>
+    </section>
+
+    <div class="doc-layout">
+      <aside class="doc-sidebar" id="doc-sidebar" aria-label="文档目录"></aside>
+      <div class="doc-main">
+        <div class="intro-card">
+          <h2>接入前必读</h2>
+          <p>所有业务接口均以 <code>JSON</code> 交互，路径相对于您的站点地址（见顶部 Base URL）。请先在后台上传应用并完成审批，再按四个模块依次对接。</p>
+          <div class="intro-grid">
+            <div class="intro-item">
+              <strong>① 创建并审批应用</strong>
+              <span>管理员登录后台「应用管理」创建应用并完成接入审核（状态 ACTIVE），获取 11 位 <code>app_id</code>、<code>client_id</code>、<code>client_secret</code>，并配置回调地址 <code>redirect_uris</code> 与 <code>allowed_scopes</code>。</span>
+            </div>
+            <div class="intro-item">
+              <strong>② 选择鉴权方式</strong>
+              <span>用户身份接口使用用户登录 / OIDC 获得的 <code>access_token</code>（<code>Authorization: Bearer &lt;token&gt;</code>）；应用服务端接口使用 <code>X-Client-Id</code> + HMAC-SHA256 签名；公开接口无需鉴权。</span>
+            </div>
+            <div class="intro-item">
+              <strong>③ 统一响应与错误</strong>
+              <span>成功直接返回业务 JSON（HTTP 200/201/202）；失败统一返回 <code>{"error":{"code":"...","message":"..."}}</code>，时间均为 ISO 8601 UTC，金额单位为对应通道币种（支付宝为 CNY）。</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="toolbar-row">
+          <span class="toolbar-hint" id="doc-count-hint"></span>
+          <div class="toolbar-actions">
+            <button type="button" class="btn-mini" id="btn-expand-all">展开全部接口详情</button>
+            <button type="button" class="btn-mini" id="btn-collapse-all">收起全部</button>
+          </div>
+        </div>
+        <div class="no-match-banner" id="no-match-banner">没有找到匹配的接口，试试搜索接口名称、路径或模块关键词。</div>
+
+        <div id="doc-main-content"></div>
+
+        <footer class="doc-footer">
+          UserCenter 用户中心 · API 对接文档 · 需要查看全部接口与在线调试请前往 <a href="/docs">完整接口文档</a> 或 <a href="/login">返回登录</a>
+        </footer>
+      </div>
+    </div>
+  </main>
+
+  <div class="copy-toast" id="copy-toast" role="status" aria-live="polite">已复制到剪贴板</div>
+  <script src="/api-docs-data.js"></script>
+  <script src="/integration-docs.js"></script>
+</body>
+</html>
